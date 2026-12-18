@@ -1,0 +1,59 @@
+<article class="product-card" data-product-id="{{ product.id }}">
+  <div class="product-card__media">
+    <div class="product-card__badges">
+      {% if product.stock <= 0 %}
+      <span class="pill pill--oos">Out of Stock</span>
+      {% elif product.discount_percent > 0 %}
+      <span class="pill pill--discount">{{ product.discount_percent }}% OFF</span>
+      {% endif %}
+      {% if product.is_new_arrival %}
+      <span class="pill pill--new">New</span>
+      {% endif %}
+    </div>
+
+    <button
+      type="button"
+      class="wishlist-toggle"
+      aria-label="Save {{ product.name }} to wishlist"
+      data-wishlist-id="{{ product.id }}"
+      data-wishlist-name="{{ product.name }}"
+      data-wishlist-price="{{ '%.2f'|format(product.price|float) }}"
+      data-wishlist-image="{{ product.image }}"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+    </button>
+
+    <a href="{{ url_for('products.product_details_page', product_id=product.id) }}">
+      <img src="{{ product.image }}" alt="{{ product.name }}" class="product-card__image" loading="lazy">
+    </a>
+  </div>
+
+  <div class="product-card__body">
+    <div class="product-card__category">{{ product.category }}</div>
+    <h3 class="product-card__title">
+      <a href="{{ url_for('products.product_details_page', product_id=product.id) }}">{{ product.name }}</a>
+    </h3>
+    <div class="product-card__rating">
+      <span class="star-icon">&#9733;</span>
+      <span>{{ '%.1f'|format(product.rating|float) }}</span>
+      <span>({{ product.review_count }})</span>
+    </div>
+
+    <div class="product-card__footer">
+      <div class="price-block">
+        <span class="price-current">${{ '%.2f'|format(product.price|float) }}</span>
+        {% if product.original_price %}
+        <span class="price-original">${{ '%.2f'|format(product.original_price|float) }}</span>
+        {% endif %}
+      </div>
+      <button
+        type="button"
+        class="btn btn--primary btn--sm js-add-to-cart"
+        data-product-id="{{ product.id }}"
+        {% if product.stock <= 0 %}disabled{% endif %}
+      >
+        {% if product.stock > 0 %}Add to Cart{% else %}Sold Out{% endif %}
+      </button>
+    </div>
+  </div>
+</article>

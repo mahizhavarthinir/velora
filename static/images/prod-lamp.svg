@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="38%" r="42%">
+      <stop offset="0%" stop-color="#FFF4D6" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#F6EAD2" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#F4F5F8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="alabaster" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="100%" stop-color="#EAE3D2"/>
+    </linearGradient>
+    <linearGradient id="matteBlack" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1E2430"/>
+      <stop offset="50%" stop-color="#31394A"/>
+      <stop offset="100%" stop-color="#141821"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="800" fill="#F4F5F8"/>
+  <circle cx="400" cy="310" r="280" fill="url(#glow)"/>
+  <ellipse cx="400" cy="642" rx="145" ry="22" fill="#D8DCE5"/>
+  <rect x="315" y="592" width="170" height="42" rx="10" fill="url(#matteBlack)"/>
+  <rect x="387" y="340" width="26" height="256" fill="url(#matteBlack)"/>
+  <path d="M245 340 C245 235, 315 178, 400 178 C485 178, 555 235, 555 340 Z" fill="url(#alabaster)" stroke="#E4DEC8" stroke-width="2"/>
+  <ellipse cx="400" cy="340" rx="155" ry="18" fill="#FFF8E8"/>
+  <circle cx="400" cy="174" r="10" fill="#1E2430"/>
+</svg>

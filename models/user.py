@@ -1,0 +1,57 @@
+from datetime import datetime, timezone
+from database import db, bcrypt
+
+
+class User(db.Model):
+    __tablename__ = "users"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False)
+    email = db.Column(db.String(180), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), nullable=False, default="customer")
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    orders = db.relationship(
+        "Order",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        order_by="Order.created_at.desc()",
+    )
+    cart_items = db.relationship(
+        "CartItem",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        db.CheckConstraint("role IN ('customer', 'admin')", name="ck_users_role"),
+    )
+
+    def set_password(self, raw_password: str) -> None:
+        self.password_hash = bcrypt.generate_password_hash(raw_password).decode("utf-8")
+
+    def check_password(self, raw_password: str) -> bool:
+        return bcrypt.check_password_hash(self.password_hash, raw_password)
+
+    def to_dict(self, include_stats: bool = False) -> dict:
+        data = {
+            "id": self.id,
+            "name": self.name,
+            "email": self.email,
+            "role": self.role,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+        if include_stats:
+            data["order_count"] = len(self.orders)
+            data["total_spent"] = round(
+                sum(
+                    float(o.total_amount)
+                    for o in self.orders
+                    if o.status != "Cancelled"
+                ),
+                2,
+            )
+        return data

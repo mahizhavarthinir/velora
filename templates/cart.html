@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Shopping Cart — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <h1 class="page-hero__title">Shopping Cart</h1>
+    <p class="page-hero__subtitle">Review your selected items before proceeding to checkout.</p>
+  </div>
+</section>
+
+<section class="container" id="cartPageContainer">
+  <div id="cartLoading" class="loader-wrap">
+    <span class="spinner"></span>
+    <span>Loading your shopping cart...</span>
+  </div>
+
+  <div id="cartEmptyState" class="empty-state" style="display:none; margin-block:48px;">
+    <h2 class="empty-state__title">Your VELORA cart is empty</h2>
+    <p class="empty-state__text">Discover thoughtful electronics, tailored apparel, and modern living essentials in our collection.</p>
+    <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary btn--lg">Explore Collection</a>
+  </div>
+
+  <div id="cartContent" class="cart-layout" style="display:none;">
+    <div class="card-panel" id="cartItemsList"></div>
+
+    <aside class="card-panel">
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:16px;">Order Summary</h2>
+
+      <div class="shipping-progress" id="shippingProgressBox"></div>
+
+      <div class="summary-row">
+        <span>Subtotal</span>
+        <strong id="cartSubtotal">$0.00</strong>
+      </div>
+      <div class="summary-row">
+        <span>Shipping</span>
+        <strong id="cartShipping">$0.00</strong>
+      </div>
+      <div class="summary-row summary-row--total">
+        <span>Total</span>
+        <span id="cartTotal">$0.00</span>
+      </div>
+
+      <div style="display:grid; gap:10px; margin-top:22px;">
+        <a href="{{ url_for('orders.checkout_page') }}" class="btn btn--primary btn--lg btn--full" id="proceedCheckoutBtn">Proceed to Checkout</a>
+        <a href="{{ url_for('products.shop_page') }}" class="btn btn--outline btn--full">Continue Shopping</a>
+      </div>
+    </aside>
+  </div>
+</section>
+{% endblock %}

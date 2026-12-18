@@ -1,0 +1,50 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Orders — VELORA Admin{% endblock %}
+{% block page_heading %}Order Management{% endblock %}
+
+{% block admin_content %}
+<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px;">
+  <div style="display:flex; flex-wrap:wrap; gap:10px;">
+    <input type="search" id="adminOrderSearch" class="input" placeholder="Search order ID, customer..." style="width:min(260px, 100%);">
+    <select id="adminOrderStatusFilter" class="select" style="width:190px;">
+      <option value="All">All Statuses</option>
+      {% for st in order_statuses %}
+      <option value="{{ st }}">{{ st }}</option>
+      {% endfor %}
+    </select>
+  </div>
+</div>
+
+<div class="table-card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Order ID</th>
+          <th>Customer</th>
+          <th>Date</th>
+          <th>Items</th>
+          <th>Total</th>
+          <th>Status</th>
+          <th>Update</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody id="adminOrdersBody">
+        <tr><td colspan="8" style="color:var(--muted);">Loading orders...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Order Details Modal -->
+<div class="modal-backdrop" id="adminOrderModal" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <h3 id="adminOrderModalTitle" style="font-size:1.25rem;">Order Details</h3>
+      <button type="button" class="icon-btn" id="closeAdminOrderModalBtn">&times;</button>
+    </div>
+    <div id="adminOrderModalBody"></div>
+  </div>
+</div>
+{% endblock %}

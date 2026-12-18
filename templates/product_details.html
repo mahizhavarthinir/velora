@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }} — VELORA{% endblock %}
+
+{% block content %}
+<section class="section section--tight">
+  <div class="container">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="{{ url_for('products.home_page') }}">Home</a>
+      <span>/</span>
+      <a href="{{ url_for('products.shop_page') }}">Shop</a>
+      <span>/</span>
+      <a href="{{ url_for('products.shop_page', category=product.category) }}">{{ product.category }}</a>
+      <span>/</span>
+      <span style="color:var(--navy); font-weight:600;">{{ product.name }}</span>
+    </nav>
+
+    <div class="product-detail">
+      <div class="product-detail__gallery">
+        <img src="{{ product.image }}" alt="{{ product.name }}">
+      </div>
+
+      <div class="product-detail__info">
+        <span class="section__eyebrow">{{ product.category }}</span>
+        <h1 class="product-detail__title">{{ product.name }}</h1>
+
+        <div class="product-card__rating" style="margin-bottom:0;">
+          <span class="star-icon">&#9733;</span>
+          <strong>{{ '%.1f'|format(product.rating|float) }}</strong>
+          <span>({{ product.review_count }} verified reviews)</span>
+        </div>
+
+        <div class="product-detail__price-row">
+          <span class="product-detail__price">${{ '%.2f'|format(product.price|float) }}</span>
+          {% if product.original_price %}
+          <span class="price-original" style="font-size:1.1rem;">${{ '%.2f'|format(product.original_price|float) }}</span>
+          <span class="pill pill--discount">Save {{ product.discount_percent }}%</span>
+          {% endif %}
+        </div>
+
+        <p class="product-detail__description">{{ product.description }}</p>
+
+        {% if product.stock > 5 %}
+        <div class="stock-status stock-status--in">
+          In Stock &middot; {{ product.stock }} units ready to ship
+        </div>
+        {% elif product.stock > 0 %}
+        <div class="stock-status stock-status--low">
+          Low Stock &middot; Only {{ product.stock }} left
+        </div>
+        {% else %}
+        <div class="stock-status stock-status--out">
+          Currently Out of Stock
+        </div>
+        {% endif %}
+
+        <div class="detail-purchase-row">
+          <div class="qty-control">
+            <button type="button" id="detailQtyMinus" aria-label="Decrease quantity" {% if product.stock <= 0 %}disabled{% endif %}>&minus;</button>
+            <input type="number" id="detailQtyInput" value="1" min="1" max="{{ [product.stock, 1]|max }}" aria-label="Quantity" {% if product.stock <= 0 %}disabled{% endif %}>
+            <button type="button" id="detailQtyPlus" aria-label="Increase quantity" {% if product.stock <= 0 %}disabled{% endif %}>+</button>
+          </div>
+
+          <button
+            type="button"
+            id="detailAddToCartBtn"
+            class="btn btn--primary btn--lg"
+            data-product-id="{{ product.id }}"
+            data-max-stock="{{ product.stock }}"
+            {% if product.stock <= 0 %}disabled{% endif %}
+          >
+            {% if product.stock > 0 %}Add to Cart{% else %}Out of Stock{% endif %}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn--outline btn--lg wishlist-toggle-btn"
+            data-wishlist-id="{{ product.id }}"
+            data-wishlist-name="{{ product.name }}"
+            data-wishlist-price="{{ '%.2f'|format(product.price|float) }}"
+            data-wishlist-image="{{ product.image }}"
+          >
+            Save
+          </button>
+        </div>
+
+        <div style="margin-top:28px; padding-top:20px; border-top:1px solid var(--border); display:grid; gap:10px; font-size:0.86rem; color:var(--muted);">
+          <div>&#10003; Free express shipping on orders over $150</div>
+          <div>&#10003; 30-day complimentary returns &amp; exchanges</div>
+          <div>&#10003; 1-year VELORA quality assurance</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+{% if related_products %}
+<section class="section">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Pair It With</span>
+        <h2 class="section__title">Related Products</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category=product.category) }}" class="link-arrow">More in {{ product.category }} &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in related_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/products.js') }}"></script>
+{% endblock %}

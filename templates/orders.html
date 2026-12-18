@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}My Orders — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <h1 class="page-hero__title">My Orders</h1>
+    <p class="page-hero__subtitle">Track real-time fulfillment status and review past purchases.</p>
+  </div>
+</section>
+
+<section class="container">
+  <div id="ordersLoading" class="loader-wrap">
+    <span class="spinner"></span>
+    <span>Loading your orders...</span>
+  </div>
+
+  <div id="ordersEmptyState" class="empty-state" style="display:none; margin-block:48px;">
+    <h2 class="empty-state__title">No orders placed yet</h2>
+    <p class="empty-state__text">Once you place an order, you can follow every step from confirmation to delivery here.</p>
+    <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary">Start Shopping</a>
+  </div>
+
+  <div id="ordersList" class="orders-list" style="display:none;"></div>
+</section>
+
+<!-- Order Detail Modal -->
+<div class="modal-backdrop" id="orderDetailModal" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <div>
+        <span class="section__eyebrow" style="margin-bottom:2px;">Order Summary</span>
+        <h3 id="modalOrderNumber" style="font-size:1.3rem;">Order Details</h3>
+      </div>
+      <button type="button" class="icon-btn" id="closeOrderModalBtn" aria-label="Close modal">&times;</button>
+    </div>
+    <div id="modalOrderBody"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", async () => {
+  const loadingEl = document.getElementById("ordersLoading");
+  const emptyEl = document.getElementById("ordersEmptyState");
+  const listEl = document.getElementById("ordersList");
+  const modal = document.getElementById("orderDetailModal");
+  const modalBody = document.getElementById("modalOrderBody");
+  const modalTitle = document.getElementById("modalOrderNumber");
+
+  document.getElementById("closeOrderModalBtn").addEventListener("click", () => {
+    modal.classList.remove("is-open");
+  });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.remove("is-open");
+  });
+
+  function formatDate(iso) {
+    if (!iso) return "";
+    return new Date(iso).toLocaleDateString("en-US", {
+      year: "numeric", month: "short", day: "numeric"
+    });
+  }
+
+  function renderOrderModal(order) {
+    modalTitle.textContent = order.order_number;
+    const steps = ["Pending", "Confirmed", "Processing", "Shipped", "Delivered"];
+    const activeIndex = steps.indexOf(order.status);
+
+    let timelineHtml = "";
+    if (order.status === "Cancelled") {
+      timelineHtml = `<div class="pill pill--oos" style="margin-bottom:16px;">Order Cancelled</div>`;
+    } else {
+      timelineHtml = `
+        <div class="order-timeline">
+          ${steps.map((step, idx) => `
+            <div style="text-align:center;">
+              <div style="height:6px; border-radius:99px; background:${idx <= activeIndex ? "var(--accent)" : "var(--border)"}; margin-bottom:6px;"></div>
+              <div style="font-size:0.72rem; font-weight:${idx <= activeIndex ? "700" : "500"}; color:${idx <= activeIndex ? "var(--navy)" : "var(--muted)"};">${step}</div>
+            </div>
+          `).join("")}
+        </div>`;
+    }
+
+    modalBody.innerHTML = `
+      ${timelineHtml}
+      <div style="background:var(--surface-subtle); padding:14px; border-radius:var(--radius-sm); margin-bottom:18px; font-size:0.88rem;">
+        <div><strong>Recipient:</strong> ${window.VeloraUI.escapeHtml(order.customer_name)} (${window.VeloraUI.escapeHtml(order.customer_phone)})</div>
+        <div style="margin-top:4px;"><strong>Delivery Address:</strong> ${window.VeloraUI.escapeHtml(order.shipping_address)}</div>
+        <div style="margin-top:4px;"><strong>Placed On:</strong> ${formatDate(order.created_at)}</div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
+        ${order.items.map(item => `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <img src="${window.VeloraUI.escapeHtml(item.product_image)}" alt="" style="width:48px; height:48px; border-radius:8px; object-fit:cover;">
+              <div>
+                <div style="font-weight:600; font-size:0.92rem; color:var(--navy);">${window.VeloraUI.escapeHtml(item.product_name)}</div>
+                <div style="font-size:0.82rem; color:var(--muted);">Qty ${item.quantity} &times; $${item.price.toFixed(2)}</div>
+              </div>
+            </div>
+            <strong>$${item.line_total.toFixed(2)}</strong>
+          </div>
+        `).join("")}
+      </div>
+      <div class="summary-row"><span>Subtotal</span><span>$${order.subtotal_amount.toFixed(2)}</span></div>
+      <div class="summary-row"><span>Shipping</span><span>${order.shipping_cost === 0 ? "Free" : "$" + order.shipping_cost.toFixed(2)}</span></div>
+      <div class="summary-row summary-row--total"><span>Total Paid</span><span>$${order.total_amount.toFixed(2)}</span></div>
+    `;
+    modal.classList.add("is-open");
+  }
+
+  try {
+    const res = await fetch("/api/orders");
+    const data = await res.json();
+    loadingEl.style.display = "none";
+    const orders = data.orders || [];
+
+    if (orders.length === 0) {
+      emptyEl.style.display = "block";
+      return;
+    }
+
+    listEl.style.display = "flex";
+    listEl.innerHTML = orders.map(order => `
+      <article class="order-card">
+        <div class="order-card__header">
+          <div>
+            <div style="font-family:Manrope,sans-serif; font-weight:800; font-size:1.05rem; color:var(--navy);">${window.VeloraUI.escapeHtml(order.order_number)}</div>
+            <div style="font-size:0.82rem; color:var(--muted);">Placed ${formatDate(order.created_at)} &middot; ${order.item_count} item(s)</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:14px;">
+            <span class="status-badge status-badge--${order.status}">${order.status}</span>
+            <strong style="font-family:Manrope,sans-serif; font-size:1.1rem; color:var(--navy);">$${order.total_amount.toFixed(2)}</strong>
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px;">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            ${order.items.slice(0, 3).map(item => `
+              <div style="display:flex; align-items:center; gap:8px; background:var(--surface-subtle); padding:6px 10px; border-radius:8px; font-size:0.84rem;">
+                <img src="${window.VeloraUI.escapeHtml(item.product_image)}" alt="" style="width:32px; height:32px; border-radius:6px; object-fit:cover;">
+                <span>${window.VeloraUI.escapeHtml(item.product_name)} &times;${item.quantity}</span>
+              </div>
+            `).join("")}
+            ${order.items.length > 3 ? `<span style="font-size:0.82rem; color:var(--muted);">+${order.items.length - 3} more</span>` : ""}
+          </div>
+          <button type="button" class="btn btn--outline btn--sm js-view-order" data-order-id="${order.id}">View Details</button>
+        </div>
+      </article>
+    `).join("");
+
+    listEl.querySelectorAll(".js-view-order").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const orderId = btn.dataset.orderId;
+        const detailRes = await fetch(`/api/orders/${orderId}`);
+        const detailData = await detailRes.json();
+        if (detailRes.ok) {
+          renderOrderModal(detailData.order);
+        } else {
+          window.VeloraUI.toast(detailData.error || "Unable to load order.", "error");
+        }
+      });
+    });
+  } catch (err) {
+    loadingEl.style.display = "none";
+    window.VeloraUI.toast("Could not load orders.", "error");
+  }
+});
+</script>
+{% endblock %}

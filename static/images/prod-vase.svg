@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800">
+  <defs>
+    <linearGradient id="ceramic1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E7E3DC"/>
+      <stop offset="45%" stop-color="#FAF8F4"/>
+      <stop offset="100%" stop-color="#D8D3C9"/>
+    </linearGradient>
+    <linearGradient id="ceramic2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#DDD8CF"/>
+      <stop offset="45%" stop-color="#F5F2EC"/>
+      <stop offset="100%" stop-color="#CFC9BE"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="800" fill="#F4F5F8"/>
+  <ellipse cx="330" cy="635" rx="125" ry="20" fill="#DCE0E8"/>
+  <ellipse cx="505" cy="645" rx="95" ry="16" fill="#DCE0E8"/>
+  <!-- Tall Fluted Vase -->
+  <path d="M260 220 C240 270, 228 420, 238 625 C238 634, 422 634, 422 625 C432 420, 420 270, 400 220 Z" fill="url(#ceramic1)" stroke="#D4CFC5" stroke-width="2"/>
+  <ellipse cx="330" cy="220" rx="70" ry="13" fill="#CFC9BE"/>
+  <ellipse cx="330" cy="220" rx="55" ry="8" fill="#8C877E"/>
+  <g stroke="#D5D0C6" stroke-width="2" opacity="0.65">
+    <line x1="275" y1="238" x2="265" y2="624"/>
+    <line x1="302" y1="234" x2="298" y2="628"/>
+    <line x1="330" y1="233" x2="330" y2="630"/>
+    <line x1="358" y1="234" x2="362" y2="628"/>
+    <line x1="385" y1="238" x2="395" y2="624"/>
+  </g>
+  <!-- Companion Wide Vase -->
+  <path d="M445 360 C428 415, 422 520, 430 638 C430 645, 580 645, 580 638 C588 520, 582 415, 565 360 Z" fill="url(#ceramic2)" stroke="#CCC6BB" stroke-width="2"/>
+  <ellipse cx="505" cy="360" rx="60" ry="11" fill="#C7C1B6"/>
+  <ellipse cx="505" cy="360" rx="46" ry="7" fill="#837E75"/>
+</svg>

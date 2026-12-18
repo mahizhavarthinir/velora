@@ -1,0 +1,125 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Products &amp; Categories — VELORA Admin{% endblock %}
+{% block page_heading %}Product &amp; Inventory Management{% endblock %}
+
+{% block admin_content %}
+<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px;">
+  <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+    <input type="search" id="adminProductSearch" class="input" placeholder="Search products..." style="width:min(260px, 100%);">
+    <select id="adminCategoryFilter" class="select" style="width:190px;">
+      <option value="">All Categories</option>
+    </select>
+  </div>
+  <div style="display:flex; gap:10px;">
+    <button type="button" class="btn btn--outline" id="openCategoriesModalBtn">Manage Categories</button>
+    <button type="button" class="btn btn--primary" id="openAddProductBtn">+ Add Product</button>
+  </div>
+</div>
+
+<div class="table-card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Product</th>
+          <th>Category</th>
+          <th>Price</th>
+          <th>Stock</th>
+          <th>Highlights</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="adminProductsBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading products...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Add/Edit Product Modal -->
+<div class="modal-backdrop" id="productFormModal" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <h3 id="productModalTitle" style="font-size:1.25rem;">Add Product</h3>
+      <button type="button" class="icon-btn" id="closeProductModalBtn">&times;</button>
+    </div>
+
+    <form id="productForm" novalidate>
+      <input type="hidden" id="prodId">
+
+      <div class="form-group">
+        <label class="form-label" for="prodName">Product Name</label>
+        <input type="text" id="prodName" class="input" required>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="prodCategory">Category</label>
+          <select id="prodCategory" class="select" required></select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="prodStock">Available Stock</label>
+          <input type="number" id="prodStock" class="input" min="0" value="10" required>
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="prodPrice">Price ($)</label>
+          <input type="number" id="prodPrice" class="input" min="0" step="0.01" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="prodOriginalPrice">Original Price ($) <span style="font-weight:400; color:var(--muted);">(optional)</span></label>
+          <input type="number" id="prodOriginalPrice" class="input" min="0" step="0.01">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="prodDescription">Description</label>
+        <textarea id="prodDescription" class="textarea" rows="3" required></textarea>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="prodImage">Product Image URL or Upload</label>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <input type="text" id="prodImage" class="input" placeholder="/static/images/prod-headphones.jpg">
+          <label class="btn btn--outline btn--sm" style="cursor:pointer;">
+            Upload
+            <input type="file" id="prodImageFile" accept="image/*" style="display:none;">
+          </label>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-wrap:wrap; gap:18px; margin-bottom:18px; font-size:0.88rem;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="prodFeatured"> Featured</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="prodNewArrival" checked> New Arrival</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="prodBestSeller"> Best Seller</label>
+      </div>
+
+      <div class="form-error" id="productFormError" style="margin-bottom:12px;"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button type="button" class="btn btn--outline" id="cancelProductModalBtn">Cancel</button>
+        <button type="submit" class="btn btn--primary" id="saveProductBtn">Save Product</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Manage Categories Modal -->
+<div class="modal-backdrop" id="categoriesModal" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:500px;">
+    <div class="modal-header">
+      <h3 style="font-size:1.2rem;">Manage Categories</h3>
+      <button type="button" class="icon-btn" id="closeCategoriesModalBtn">&times;</button>
+    </div>
+
+    <form id="addCategoryForm" style="display:flex; gap:10px; margin-bottom:18px;">
+      <input type="text" id="newCategoryName" class="input" placeholder="New category name..." required>
+      <button type="submit" class="btn btn--primary btn--sm">Add</button>
+    </form>
+
+    <div id="categoriesManageList" style="display:flex; flex-direction:column; gap:8px;"></div>
+  </div>
+</div>
+{% endblock %}

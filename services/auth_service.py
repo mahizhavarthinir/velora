@@ -1,0 +1,49 @@
+from functools import wraps
+from flask import session, jsonify, redirect, url_for, request
+from database import db
+from models.user import User
+
+
+def get_current_user() -> User | None:
+    """Return the authenticated User from the current session, or None."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    return db.session.get(User, user_id)
+
+
+def login_required(fn):
+    """Protect API or page routes requiring an authenticated user."""
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Authentication required."}), 401
+            return redirect(url_for("auth.login_page", next=request.path))
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def admin_required(fn):
+    """Protect API or page routes requiring an authenticated admin role."""
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Authentication required."}), 401
+            return redirect(url_for("auth.login_page", next=request.path))
+        if user.role != "admin":
+            if request.path.startswith("/api/"):
+                return (
+                    jsonify({"error": "Administrator privileges required."}),
+                    403,
+                )
+            return redirect(url_for("products.home_page"))
+        return fn(*args, **kwargs)
+
+    return wrapper

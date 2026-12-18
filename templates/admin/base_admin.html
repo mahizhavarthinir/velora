@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Admin Console — VELORA{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+</head>
+<body data-admin-tab="{{ active_tab }}">
+  <div class="admin-shell">
+    <aside class="admin-sidebar" id="adminSidebar">
+      <div class="admin-sidebar__brand">
+        <span class="admin-sidebar__logo">VELORA</span>
+        <span class="admin-sidebar__tag">Admin</span>
+      </div>
+
+      <nav class="admin-nav" aria-label="Admin Navigation">
+        <a href="{{ url_for('admin.dashboard_page') }}" class="admin-nav__link {% if active_tab == 'overview' %}is-active{% endif %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          Overview
+        </a>
+        <a href="{{ url_for('admin.products_page') }}" class="admin-nav__link {% if active_tab == 'products' %}is-active{% endif %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          Products &amp; Stock
+        </a>
+        <a href="{{ url_for('admin.orders_page') }}" class="admin-nav__link {% if active_tab == 'orders' %}is-active{% endif %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Orders
+        </a>
+        <a href="{{ url_for('admin.customers_page') }}" class="admin-nav__link {% if active_tab == 'customers' %}is-active{% endif %}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          Customers
+        </a>
+      </nav>
+
+      <div class="admin-sidebar__footer">
+        <a href="{{ url_for('products.home_page') }}" class="admin-nav__link">View Storefront</a>
+        <button type="button" id="adminLogoutBtn" class="admin-nav__link" style="background:none; border:none; cursor:pointer; width:100%; text-align:left;">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="admin-main">
+      <header class="admin-topbar">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <button type="button" class="btn btn--outline btn--sm admin-mobile-toggle" id="adminSidebarToggle">Menu</button>
+          <h1 class="admin-topbar__title">{% block page_heading %}Dashboard{% endblock %}</h1>
+        </div>
+        <div style="font-size:0.86rem; color:var(--muted);">
+          Signed in as <strong style="color:var(--navy);">{{ current_user.name if current_user else 'Admin' }}</strong>
+        </div>
+      </header>
+
+      <div class="admin-content">
+        {% block admin_content %}{% endblock %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmation Dialog Modal -->
+  <div class="modal-backdrop" id="confirmDialogModal" aria-hidden="true">
+    <div class="modal-dialog" style="max-width:420px;">
+      <div class="modal-header">
+        <h3 id="confirmDialogTitle" style="font-size:1.15rem;">Confirm Action</h3>
+        <button type="button" class="icon-btn" id="confirmCancelX">&times;</button>
+      </div>
+      <p id="confirmDialogMessage" style="color:var(--muted); margin:0 0 22px;"></p>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button type="button" class="btn btn--outline btn--sm" id="confirmCancelBtn">Cancel</button>
+        <button type="button" class="btn btn--danger btn--sm" id="confirmProceedBtn">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/admin.js') }}"></script>
+</body>
+</html>

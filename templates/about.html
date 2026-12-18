@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}About VELORA — Discover More. Shop Better.{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Our Philosophy</span>
+    <h1 class="page-hero__title">Discover More. Shop Better.</h1>
+    <p class="page-hero__subtitle">Designed around clarity, lasting materials, and effortless everyday commerce.</p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container about-grid">
+    <div class="card-panel" style="padding:38px;">
+      <h2 style="font-size:1.65rem; font-weight:800; margin-bottom:14px;">Curated Commerce Without the Noise</h2>
+      <p style="color:#3C4043; margin-bottom:16px;">
+        VELORA brings together minimalist personal electronics, tailored wardrobe staples, sculptural home living pieces, leather accessories, and clean botanical skincare in one serene digital flagship.
+      </p>
+      <p style="color:#3C4043; margin-bottom:24px;">
+        Every product in our catalogue is backed by live inventory validation, transparent pricing, real-time order tracking, and dedicated support.
+      </p>
+      <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary btn--lg">Explore the Catalogue</a>
+    </div>
+    <div style="border-radius:var(--radius-lg); overflow:hidden; border:1px solid var(--border);">
+      <img src="{{ url_for('static', filename='images/promo-banner.jpg') }}" alt="VELORA design studio flat lay">
+    </div>
+  </div>
+</section>
+{% endblock %}

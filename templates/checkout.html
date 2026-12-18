@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Checkout — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <h1 class="page-hero__title">Checkout</h1>
+    <p class="page-hero__subtitle">Complete your delivery information to place your order.</p>
+  </div>
+</section>
+
+<section class="container">
+  <div id="checkoutLoading" class="loader-wrap">
+    <span class="spinner"></span>
+    <span>Preparing checkout summary...</span>
+  </div>
+
+  <div id="checkoutEmptyState" class="empty-state" style="display:none; margin-block:48px;">
+    <h2 class="empty-state__title">No items to check out</h2>
+    <p class="empty-state__text">Add products to your cart before completing checkout.</p>
+    <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary">Browse Products</a>
+  </div>
+
+  <div id="checkoutLayout" class="checkout-layout" style="display:none;">
+    <form id="checkoutForm" class="card-panel" novalidate>
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:18px;">Delivery Information</h2>
+
+      <div class="form-group">
+        <label class="form-label" for="chkName">Full Name</label>
+        <input type="text" id="chkName" class="input" value="{{ current_user.name if current_user else '' }}" required>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="chkEmail">Email Address</label>
+          <input type="email" id="chkEmail" class="input" value="{{ current_user.email if current_user else '' }}" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="chkPhone">Phone Number</label>
+          <input type="tel" id="chkPhone" class="input" placeholder="+1 555 234 5678" required>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="chkAddress">Street Address</label>
+        <input type="text" id="chkAddress" class="input" placeholder="Apartment, suite, street name" required>
+      </div>
+
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="chkCity">City</label>
+          <input type="text" id="chkCity" class="input" placeholder="New York" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="chkPostal">Postal Code</label>
+          <input type="text" id="chkPostal" class="input" placeholder="10013" required>
+        </div>
+      </div>
+
+      <div style="background:var(--surface-subtle); border:1px solid var(--border); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:18px; font-size:0.86rem; color:var(--muted);">
+        <strong style="color:var(--navy); display:block; margin-bottom:4px;">Demo Checkout Mode</strong>
+        No real payment or card information is collected. Placing an order validates live stock and creates a real database order record.
+      </div>
+
+      <div class="form-error" id="checkoutError" style="margin-bottom:14px;"></div>
+
+      <button type="submit" id="placeOrderBtn" class="btn btn--primary btn--lg btn--full">Place Order</button>
+    </form>
+
+    <aside class="card-panel">
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:16px;">Order Summary</h2>
+      <div id="checkoutItemsList" style="display:flex; flex-direction:column; gap:14px; margin-bottom:18px;"></div>
+
+      <div class="summary-row">
+        <span>Subtotal</span>
+        <strong id="chkSubtotal">$0.00</strong>
+      </div>
+      <div class="summary-row">
+        <span>Shipping</span>
+        <strong id="chkShipping">$0.00</strong>
+      </div>
+      <div class="summary-row summary-row--total">
+        <span>Final Amount</span>
+        <span id="chkTotal">$0.00</span>
+      </div>
+    </aside>
+  </div>
+
+  <div id="orderConfirmationPanel" class="card-panel" style="display:none; max-width:680px; margin:48px auto; text-align:center; padding:44px 32px;">
+    <div style="width:58px; height:58px; border-radius:50%; background:var(--success-soft); color:var(--success); display:grid; place-items:center; margin:0 auto 18px; font-size:1.6rem; font-weight:800;">&#10003;</div>
+    <span class="section__eyebrow" style="color:var(--success);">Order Confirmed</span>
+    <h2 style="font-size:1.75rem; font-weight:800; margin-bottom:8px;">Thank you for your order!</h2>
+    <p style="color:var(--muted); margin:0 0 22px;">
+      Order Reference: <strong id="confirmedOrderNumber" style="color:var(--navy);"></strong>
+    </p>
+    <div id="confirmedOrderMeta" style="background:var(--surface-subtle); border-radius:var(--radius-sm); padding:16px; margin-bottom:24px; text-align:left; font-size:0.9rem;"></div>
+    <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:12px;">
+      <a href="{{ url_for('orders.orders_page') }}" class="btn btn--primary btn--lg">Track My Order</a>
+      <a href="{{ url_for('products.shop_page') }}" class="btn btn--outline btn--lg">Continue Shopping</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

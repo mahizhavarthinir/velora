@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Shop Catalogue — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <h1 class="page-hero__title">Shop All Products</h1>
+    <p class="page-hero__subtitle">Thoughtfully crafted essentials retrieved live from our catalogue.</p>
+  </div>
+</section>
+
+<section class="container">
+  <div class="shop-layout">
+    <aside class="filter-panel" aria-label="Product Filters">
+      <div class="filter-panel__group">
+        <div class="filter-panel__heading">Category</div>
+        <div class="filter-chips" id="categoryFilterList">
+          <button type="button" class="filter-chip is-active" data-category="">All Categories</button>
+          {% for cat in categories %}
+          <button type="button" class="filter-chip" data-category="{{ cat.name }}">{{ cat.name }}</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="filter-panel__group">
+        <div class="filter-panel__heading">Price Range ($)</div>
+        <div class="price-inputs">
+          <input type="number" id="minPriceInput" class="input" placeholder="Min" min="0" step="1">
+          <input type="number" id="maxPriceInput" class="input" placeholder="Max" min="0" step="1">
+        </div>
+        <button type="button" id="applyPriceBtn" class="btn btn--outline btn--sm btn--full" style="margin-top:10px;">Apply Price</button>
+      </div>
+
+      <div class="filter-panel__group">
+        <div class="filter-panel__heading">Availability &amp; Collection</div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; margin-bottom:8px; cursor:pointer;">
+          <input type="checkbox" id="inStockCheckbox"> In Stock Only
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; cursor:pointer;">
+          <input type="checkbox" id="newArrivalCheckbox"> New Arrivals Only
+        </label>
+      </div>
+
+      <button type="button" id="resetFiltersBtn" class="btn btn--ghost btn--sm btn--full">Reset All Filters</button>
+    </aside>
+
+    <div>
+      <div class="shop-toolbar">
+        <form id="shopSearchForm" class="shop-toolbar__search">
+          <input type="search" id="shopSearchInput" class="input" placeholder="Search products by name..." aria-label="Search products">
+          <button type="submit" class="btn btn--primary btn--sm">Search</button>
+        </form>
+
+        <div class="shop-toolbar__meta">
+          <span class="shop-toolbar__count" id="resultsCount">Loading products...</span>
+          <select id="sortSelect" class="select" style="width:auto; min-width:185px;" aria-label="Sort products">
+            <option value="newest">Sort: Newest</option>
+            <option value="price_asc">Price: Low to High</option>
+            <option value="price_desc">Price: High to Low</option>
+            <option value="popular">Most Popular</option>
+            <option value="rating">Highest Rated</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="shopLoading" class="loader-wrap" style="display:none;">
+        <span class="spinner"></span>
+        <span>Loading curated products...</span>
+      </div>
+
+      <div id="shopGrid" class="product-grid product-grid--shop"></div>
+
+      <div id="shopEmptyState" class="empty-state" style="display:none;">
+        <h3 class="empty-state__title">No matching products found</h3>
+        <p class="empty-state__text">Try clearing a filter or searching for another keyword.</p>
+        <button type="button" id="emptyResetBtn" class="btn btn--primary">View All Products</button>
+      </div>
+
+      <div id="shopPagination" class="pagination-bar"></div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/products.js') }}"></script>
+{% endblock %}
