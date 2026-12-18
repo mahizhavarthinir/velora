@@ -14,6 +14,7 @@ htmlcov/
 
 # Uploads & Local Logs
 static/images/uploads/
+backups/
 *.log
 *.sqlite
 *.db

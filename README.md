@@ -214,12 +214,15 @@ Tests verify registration, duplicate email prevention, login/invalid login, sear
 
 ## Screenshots
 
-> Add captures of your local deployment before final submission:
-- `docs/screenshots/homepage.png` — VELORA Storefront Homepage
-- `docs/screenshots/shop-catalogue.png` — Product Listing with Search & Filters
-- `docs/screenshots/product-details.png` — Product Details & Stock Validation
-- `docs/screenshots/cart-checkout.png` — Shopping Cart & Demo Checkout
-- `docs/screenshots/admin-dashboard.png` — Admin Overview & Inventory Console
+Captured from live Chrome verification at `http://127.0.0.1:5000`:
+- [Homepage (Desktop 1440×900)](docs/screenshots/homepage.png)
+- [Shop Catalogue — 25 Categories & 28 Pages](docs/screenshots/shop-catalogue.png)
+- [Product Details, Variants & Image Zoom](docs/screenshots/product-details.png)
+- [Shopping Cart & Coupon Discount](docs/screenshots/shopping-cart.png)
+- [3D Gift Box & Confetti Order Success](docs/screenshots/order-success.png)
+- [Customer Order Tracking Timeline](docs/screenshots/order-tracking.png)
+- [Tablet View (768×1024)](docs/screenshots/tablet-home.png)
+- [Mobile View & Drawer (375×667)](docs/screenshots/mobile-home.png)
 
 ---
 
