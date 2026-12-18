@@ -6,14 +6,14 @@
   <div class="container">
     <div class="hero__card">
       <div class="hero__content">
-        <span class="hero__tag">Curated Collection &middot; 2026</span>
+        <span class="hero__tag">Warm Curated Flagship &middot; 2026</span>
         <h1 class="hero__title">Find Your Style. Discover Your Next Favorite.</h1>
         <p class="hero__description">
-          Explore thoughtfully selected products designed to make everyday shopping better.
+          Explore thoughtfully selected products designed to make everyday shopping brighter, faster, and effortlessly rewarding.
         </p>
         <div class="hero__actions">
           <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary btn--lg">Explore Collection</a>
-          <a href="#featured" class="btn btn--outline btn--lg">Shop Now</a>
+          <a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="btn btn--accent btn--lg">Shop Flash Deals</a>
         </div>
         <div class="hero__metrics">
           <div>
@@ -25,17 +25,52 @@
             <div class="hero__metric-label">On Orders Above $150</div>
           </div>
           <div>
-            <div class="hero__metric-value">30-Day</div>
-            <div class="hero__metric-label">Hassle-Free Returns</div>
+            <div class="hero__metric-value">Earn Rewards</div>
+            <div class="hero__metric-label">1 Loyalty Pt Per $1</div>
           </div>
         </div>
       </div>
       <div class="hero__media">
         <img src="{{ url_for('static', filename='images/hero-banner.jpg') }}" alt="VELORA curated luxury essentials" class="hero__image">
+        <div class="hero__float-card">
+          <div style="width:40px; height:40px; border-radius:10px; background:var(--coral); color:#fff; display:grid; place-items:center; font-weight:800;">%</div>
+          <div>
+            <div style="font-weight:800; font-size:0.9rem; color:var(--charcoal);">Code: VELORA10</div>
+            <div style="font-size:0.78rem; color:var(--muted);">Instant 10% savings at checkout</div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
 </section>
+
+{% if flash_sales %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="flash-header">
+      <div>
+        <span class="pill pill--flash" style="margin-bottom:6px;">Limited-Time Offers</span>
+        <h2 style="color:#FFFFFF; font-size:1.45rem;">Flash Sales</h2>
+      </div>
+      <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+        <span style="font-size:0.86rem; color:var(--peach);">Ends in:</span>
+        <div class="flash-timer" id="flashCountdown" data-end="{{ flash_sales[0].flash_sale_ends_at.isoformat() if flash_sales[0].flash_sale_ends_at else '' }}">
+          <span class="flash-timer__box" id="cdHours">35</span>:
+          <span class="flash-timer__box" id="cdMins">59</span>:
+          <span class="flash-timer__box" id="cdSecs">59</span>
+        </div>
+        <a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="btn btn--accent btn--sm">View All Deals</a>
+      </div>
+    </div>
+
+    <div class="product-grid">
+      {% for product in flash_sales %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
 
 <section class="section section--tight">
   <div class="container">
@@ -67,7 +102,7 @@
       <div>
         <span class="section__eyebrow">Editor's Selection</span>
         <h2 class="section__title">Featured Products</h2>
-        <p class="section__subtitle">Signature pieces chosen for craftsmanship, performance, and timeless form.</p>
+        <p class="section__subtitle">Signature pieces chosen for craftsmanship, performance, and joyful everyday utility.</p>
       </div>
       <a href="{{ url_for('products.shop_page') }}" class="link-arrow">Shop Full Catalogue &rarr;</a>
     </div>
@@ -84,12 +119,15 @@
   <div class="container">
     <div class="promo-banner">
       <div class="promo-banner__content">
-        <span class="promo-banner__eyebrow">Seasonal Essentials</span>
-        <h2 class="promo-banner__title">Elevate Daily Rituals with Precision Design</h2>
+        <span class="promo-banner__eyebrow">Share the Joy</span>
+        <h2 class="promo-banner__title">VELORA Digital Gift Cards &amp; Loyalty Rewards</h2>
         <p class="promo-banner__text">
-          From wireless acoustics to vegetable-tanned leather carryalls, enjoy complimentary express shipping on orders over $150.
+          Send an instant digital gift card or use demo code <strong>VLR-GIFT-50</strong> at checkout alongside your loyalty points.
         </p>
-        <a href="{{ url_for('products.shop_page', new_arrival='true') }}" class="btn btn--accent btn--lg">Explore New Arrivals</a>
+        <div style="display:flex; gap:12px; flex-wrap:wrap;">
+          <a href="{{ url_for('features.gift_cards_page') }}" class="btn btn--primary btn--lg">Explore Gift Cards</a>
+          <a href="{{ url_for('products.shop_page', new_arrival='true') }}" class="btn btn--dark btn--lg">Shop New Arrivals</a>
+        </div>
       </div>
       <div class="promo-banner__media">
         <img src="{{ url_for('static', filename='images/promo-banner.jpg') }}" alt="VELORA Seasonal Essentials">
@@ -115,6 +153,43 @@
     </div>
   </div>
 </section>
+
+{% if recommended_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Tailored For You</span>
+        <h2 class="section__title">Recommended For You</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', sort='rating') }}" class="link-arrow">See Top Rated &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in recommended_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if recently_viewed %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Pick Up Where You Left Off</span>
+        <h2 class="section__title">Recently Viewed</h2>
+      </div>
+    </div>
+    <div class="product-grid">
+      {% for product in recently_viewed %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
 
 <section class="section section--tight">
   <div class="container">
@@ -142,28 +217,28 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         </div>
         <h3 class="benefit-card__title">Secure Shopping</h3>
-        <p class="benefit-card__text">Encrypted sessions, role-protected accounts, and verified inventory checks on every order.</p>
+        <p class="benefit-card__text">Encrypted sessions, bcrypt-protected accounts, and verified stock checks on every order.</p>
       </div>
       <div class="benefit-card">
         <div class="benefit-card__icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
         </div>
-        <h3 class="benefit-card__title">Easy Checkout</h3>
-        <p class="benefit-card__text">Streamlined one-page checkout with transparent shipping costs and instant confirmation.</p>
+        <h3 class="benefit-card__title">Smart Checkout</h3>
+        <p class="benefit-card__text">Apply promo coupons, gift cards, loyalty points, and select your delivery time slot.</p>
       </div>
       <div class="benefit-card">
         <div class="benefit-card__icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
         </div>
-        <h3 class="benefit-card__title">Order Tracking</h3>
-        <p class="benefit-card__text">Real-time status updates from confirmation through dispatch and doorstep delivery.</p>
+        <h3 class="benefit-card__title">Live Order Tracking</h3>
+        <p class="benefit-card__text">5-stage tracking timeline, downloadable PDF invoices, and easy return requests.</p>
       </div>
       <div class="benefit-card">
         <div class="benefit-card__icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         </div>
-        <h3 class="benefit-card__title">Dedicated Support</h3>
-        <p class="benefit-card__text">Responsive concierge assistance six days a week for sizing, care, and returns.</p>
+        <h3 class="benefit-card__title">Concierge Support</h3>
+        <p class="benefit-card__text">Interactive FAQ and instant support desk six days a week.</p>
       </div>
     </div>
   </div>

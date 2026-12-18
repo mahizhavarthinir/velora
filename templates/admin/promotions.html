@@ -1,0 +1,69 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Coupons &amp; Promos — VELORA Admin{% endblock %}
+{% block page_heading %}Coupon &amp; Promotional Management{% endblock %}
+
+{% block admin_content %}
+<div class="admin-grid-2" style="align-items:start;">
+  <div class="table-card">
+    <div class="table-card__header">
+      <h2 style="font-size:1.08rem; font-weight:700;">Active &amp; Scheduled Coupons</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Discount</th>
+            <th>Min Order</th>
+            <th>Used</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="adminCouponsBody">
+          <tr><td colspan="6" style="color:var(--muted);">Loading coupons...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card-panel">
+    <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:14px;">Create New Coupon</h2>
+    <form id="createCouponForm" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="cpCode">Coupon Code</label>
+        <input type="text" id="cpCode" class="input" placeholder="SUMMER25" style="text-transform:uppercase;" required>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="cpType">Type</label>
+          <select id="cpType" class="select">
+            <option value="percent">Percentage (%)</option>
+            <option value="fixed">Fixed ($)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="cpValue">Discount Value</label>
+          <input type="number" id="cpValue" class="input" min="1" step="0.01" required>
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="cpMinOrder">Min Order ($)</label>
+          <input type="number" id="cpMinOrder" class="input" value="0" min="0" step="0.01">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="cpMaxDisc">Max Discount ($)</label>
+          <input type="number" id="cpMaxDisc" class="input" placeholder="Optional" min="0" step="0.01">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="cpDesc">Description</label>
+        <input type="text" id="cpDesc" class="input" placeholder="Summer celebration offer">
+      </div>
+      <div class="form-error" id="cpError" style="margin-bottom:10px;"></div>
+      <button type="submit" class="btn btn--primary btn--full">Create Coupon</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

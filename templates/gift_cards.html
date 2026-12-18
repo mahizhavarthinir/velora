@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}VELORA Gift Cards — Share Joy{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Digital Gifting</span>
+    <h1 class="page-hero__title">VELORA Gift Cards</h1>
+    <p class="page-hero__subtitle">Create instant demo gift cards or check an existing card's balance.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container about-grid" style="align-items:start;">
+    <div class="card-panel">
+      <div style="background:linear-gradient(135deg, #FF7657 0%, #FFB08F 55%, #FFC857 100%); color:#292929; border-radius:var(--radius-md); padding:26px; margin-bottom:22px; box-shadow:var(--shadow-md);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:28px;">
+          <strong style="letter-spacing:0.12em; font-size:1.1rem;">VELORA</strong>
+          <span class="pill" style="background:#FFFFFF; color:#292929;">DIGITAL GIFT CARD</span>
+        </div>
+        <div style="font-size:1.35rem; font-weight:800; font-family:Manrope,sans-serif;">Share Everyday Elegance</div>
+        <div style="font-size:0.84rem; margin-top:6px;">Demo card ready to test at checkout: <strong>VLR-GIFT-50</strong> ($50.00)</div>
+      </div>
+
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:14px;">Issue a Demo Gift Card</h2>
+      {% if current_user %}
+      <form id="giftCardPurchaseForm" novalidate>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="gcAmount">Amount ($10 – $1,000)</label>
+            <input type="number" id="gcAmount" class="input" value="50" min="10" max="1000" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="gcRecipient">Recipient Email</label>
+            <input type="email" id="gcRecipient" class="input" value="{{ current_user.email }}" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="gcMessage">Personal Note</label>
+          <input type="text" id="gcMessage" class="input" placeholder="Wishing you a wonderful day!" value="Enjoy shopping at VELORA!">
+        </div>
+        <div class="form-error" id="gcFormError" style="margin-bottom:10px;"></div>
+        <button type="submit" class="btn btn--primary btn--full">Generate Demo Gift Card</button>
+      </form>
+      <div id="gcIssuedResult" style="margin-top:14px;"></div>
+      {% else %}
+      <p style="color:var(--muted);">Sign in to issue and manage your demo VELORA gift cards.</p>
+      <a href="{{ url_for('auth.login_page', next='/gift-cards') }}" class="btn btn--primary">Sign In</a>
+      {% endif %}
+    </div>
+
+    <div style="display:grid; gap:20px;">
+      <div class="card-panel">
+        <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:12px;">Check Gift Card Balance</h2>
+        <form id="gcCheckForm" style="display:flex; gap:10px;">
+          <input type="text" id="gcCheckInput" class="input" placeholder="Enter code (e.g. VLR-GIFT-50)" style="text-transform:uppercase;">
+          <button type="submit" class="btn btn--dark">Check</button>
+        </form>
+        <div id="gcCheckOutput" style="margin-top:12px; font-size:0.9rem;"></div>
+      </div>
+
+      {% if current_user %}
+      <div class="card-panel">
+        <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:12px;">Your Gift Cards</h2>
+        <div id="myGiftCardsList" style="display:flex; flex-direction:column; gap:10px; font-size:0.88rem; color:var(--muted);">Loading...</div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  async function loadMyGiftCards() {
+    const listEl = document.getElementById("myGiftCardsList");
+    if (!listEl) return;
+    const res = await fetch("/api/gift-cards");
+    if (!res.ok) return;
+    const data = await res.json();
+    const cards = data.gift_cards || [];
+    if (!cards.length) {
+      listEl.innerHTML = `<p style="margin:0;">No gift cards yet. Try checking <strong>VLR-GIFT-50</strong> above.</p>`;
+      return;
+    }
+    listEl.innerHTML = cards.map(c => `
+      <div style="padding:10px 12px; border:1px solid var(--border); border-radius:8px; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <strong style="color:var(--charcoal);">${window.VeloraUI.escapeHtml(c.code)}</strong>
+          <div style="font-size:0.78rem;">For: ${window.VeloraUI.escapeHtml(c.recipient_email)}</div>
+        </div>
+        <strong style="color:var(--success);">$${c.balance.toFixed(2)}</strong>
+      </div>
+    `).join("");
+  }
+
+  const purchaseForm = document.getElementById("giftCardPurchaseForm");
+  if (purchaseForm) {
+    purchaseForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("gcFormError");
+      errEl.textContent = "";
+      const res = await fetch("/api/gift-cards/purchase", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          amount: Number(document.getElementById("gcAmount").value),
+          recipient_email: document.getElementById("gcRecipient").value.trim(),
+          message: document.getElementById("gcMessage").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Could not issue gift card.";
+        return;
+      }
+      document.getElementById("gcIssuedResult").innerHTML = `
+        <div style="padding:12px; border-radius:8px; background:var(--success-soft); color:var(--success); font-size:0.9rem;">
+          Issued! Code: <strong>${window.VeloraUI.escapeHtml(data.gift_card.code)}</strong> ($${data.gift_card.balance.toFixed(2)})
+        </div>`;
+      loadMyGiftCards();
+    });
+  }
+
+  document.getElementById("gcCheckForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = document.getElementById("gcCheckOutput");
+    const res = await fetch("/api/gift-cards/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: document.getElementById("gcCheckInput").value.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      out.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
+      return;
+    }
+    out.innerHTML = `<span style="color:var(--success); font-weight:700;">Active Balance: $${data.gift_card.balance.toFixed(2)}</span>`;
+  });
+
+  loadMyGiftCards();
+});
+</script>
+{% endblock %}

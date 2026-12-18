@@ -10,6 +10,8 @@ class User(db.Model):
     email = db.Column(db.String(180), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="customer")
+    phone = db.Column(db.String(40), nullable=True)
+    loyalty_points = db.Column(db.Integer, nullable=False, default=100)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -24,6 +26,23 @@ class User(db.Model):
         "CartItem",
         back_populates="user",
         cascade="all, delete-orphan",
+    )
+    addresses = db.relationship(
+        "Address",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        order_by="Address.is_default.desc(), Address.created_at.desc()",
+    )
+    wishlist_items = db.relationship(
+        "WishlistItem",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    notifications = db.relationship(
+        "Notification",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        order_by="Notification.created_at.desc()",
     )
 
     __table_args__ = (
@@ -42,6 +61,8 @@ class User(db.Model):
             "name": self.name,
             "email": self.email,
             "role": self.role,
+            "phone": self.phone or "",
+            "loyalty_points": int(self.loyalty_points or 0),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
         if include_stats:

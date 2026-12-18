@@ -1,0 +1,28 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Review Moderation — VELORA Admin{% endblock %}
+{% block page_heading %}Customer Review Moderation{% endblock %}
+
+{% block admin_content %}
+<div class="table-card">
+  <div class="table-card__header">
+    <h2 style="font-size:1.08rem; font-weight:700;">All Product Reviews</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Product</th>
+          <th>Reviewer</th>
+          <th>Rating</th>
+          <th>Headline &amp; Comment</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="adminReviewsBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading reviews...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

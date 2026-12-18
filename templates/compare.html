@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}Compare Products — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Side-By-Side</span>
+    <h1 class="page-hero__title">Product Comparison</h1>
+    <p class="page-hero__subtitle">Compare prices, ratings, availability, and specifications across up to 3 products.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <div id="compareEmpty" class="empty-state" style="display:none;">
+      <h2 class="empty-state__title">No products selected for comparison</h2>
+      <p class="empty-state__text">Tap the compare icon on any product card to add up to 3 items side by side.</p>
+      <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary">Browse Catalogue</a>
+    </div>
+
+    <div id="compareTableWrap" class="card-panel" style="display:none; overflow-x:auto;"></div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", async () => {
+  const emptyEl = document.getElementById("compareEmpty");
+  const wrapEl = document.getElementById("compareTableWrap");
+  let ids = [];
+  try {
+    ids = JSON.parse(localStorage.getItem("velora_compare_v1") || "[]");
+  } catch { ids = []; }
+
+  if (!ids.length) {
+    emptyEl.style.display = "block";
+    return;
+  }
+
+  const res = await fetch(`/api/products/compare?ids=${ids.join(",")}`);
+  const data = await res.json();
+  const prods = data.products || [];
+  if (!prods.length) {
+    emptyEl.style.display = "block";
+    return;
+  }
+
+  wrapEl.style.display = "block";
+  wrapEl.innerHTML = `
+    <table style="width:100%; border-collapse:collapse; min-width:620px;">
+      <thead>
+        <tr>
+          <th style="text-align:left; padding:12px; border-bottom:1px solid var(--border); width:180px;">Feature</th>
+          ${prods.map(p => `
+            <th style="text-align:left; padding:12px; border-bottom:1px solid var(--border);">
+              <img src="${window.VeloraUI.escapeHtml(p.image)}" alt="" style="width:88px; height:88px; border-radius:10px; object-fit:cover; margin-bottom:8px;">
+              <div style="font-size:0.98rem;">${window.VeloraUI.escapeHtml(p.name)}</div>
+            </th>
+          `).join("")}
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Price</td>
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);"><strong>$${p.price.toFixed(2)}</strong></td>`).join("")}
+        </tr>
+        <tr>
+          <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Category</td>
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);">${window.VeloraUI.escapeHtml(p.category)}</td>`).join("")}
+        </tr>
+        <tr>
+          <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Rating</td>
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);">&#9733; ${p.rating.toFixed(1)} (${p.review_count})</td>`).join("")}
+        </tr>
+        <tr>
+          <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Availability</td>
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);">${p.stock > 0 ? p.stock + " in stock" : "Out of Stock"}</td>`).join("")}
+        </tr>
+        <tr>
+          <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Colors</td>
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);">${(p.variants?.colors || []).join(", ")}</td>`).join("")}
+        </tr>
+        <tr>
+          <td style="padding:12px; font-weight:700;">Action</td>
+          ${prods.map(p => `
+            <td style="padding:12px;">
+              <button type="button" class="btn btn--primary btn--sm js-add-to-cart" data-product-id="${p.id}" ${p.stock <= 0 ? "disabled" : ""}>Quick Add</button>
+            </td>
+          `).join("")}
+        </tr>
+      </tbody>
+    </table>
+  `;
+});
+</script>
+{% endblock %}

@@ -27,10 +27,23 @@ class Order(db.Model):
     customer_phone = db.Column(db.String(40), nullable=False)
     subtotal_amount = db.Column(db.Numeric(10, 2), nullable=False)
     shipping_cost = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    discount_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    coupon_code = db.Column(db.String(40), nullable=True)
+    gift_card_code = db.Column(db.String(40), nullable=True)
+    gift_card_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    loyalty_points_used = db.Column(db.Integer, nullable=False, default=0)
+    loyalty_discount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    loyalty_points_earned = db.Column(db.Integer, nullable=False, default=0)
     total_amount = db.Column(db.Numeric(10, 2), nullable=False)
     shipping_address = db.Column(db.Text, nullable=False)
     city = db.Column(db.String(100), nullable=False)
     postal_code = db.Column(db.String(20), nullable=False)
+    delivery_date = db.Column(db.String(40), nullable=True)
+    delivery_slot = db.Column(db.String(80), nullable=True)
+    estimated_delivery = db.Column(db.String(60), nullable=True)
+    payment_method = db.Column(db.String(40), nullable=False, default="Demo Checkout")
+    payment_status = db.Column(db.String(40), nullable=False, default="Demo Paid")
+    cancellation_reason = db.Column(db.String(255), nullable=True)
     status = db.Column(db.String(30), nullable=False, default="Pending", index=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
@@ -42,6 +55,11 @@ class Order(db.Model):
         back_populates="order",
         cascade="all, delete-orphan",
         lazy="joined",
+    )
+    return_requests = db.relationship(
+        "ReturnRequest",
+        back_populates="order",
+        cascade="all, delete-orphan",
     )
 
     __table_args__ = (
@@ -58,14 +76,28 @@ class Order(db.Model):
             "customer_phone": self.customer_phone,
             "subtotal_amount": float(self.subtotal_amount),
             "shipping_cost": float(self.shipping_cost),
+            "discount_amount": float(self.discount_amount or 0),
+            "coupon_code": self.coupon_code,
+            "gift_card_code": self.gift_card_code,
+            "gift_card_amount": float(self.gift_card_amount or 0),
+            "loyalty_points_used": int(self.loyalty_points_used or 0),
+            "loyalty_discount": float(self.loyalty_discount or 0),
+            "loyalty_points_earned": int(self.loyalty_points_earned or 0),
             "total_amount": float(self.total_amount),
             "shipping_address": self.shipping_address,
             "city": self.city,
             "postal_code": self.postal_code,
+            "delivery_date": self.delivery_date or "",
+            "delivery_slot": self.delivery_slot or "Standard Delivery (9 AM - 8 PM)",
+            "estimated_delivery": self.estimated_delivery or "2-4 Business Days",
+            "payment_method": self.payment_method or "Demo Checkout",
+            "payment_status": self.payment_status or "Demo Paid",
+            "cancellation_reason": self.cancellation_reason,
             "status": self.status,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "items": [item.to_dict() for item in self.items],
             "item_count": sum(item.quantity for item in self.items),
+            "return_requests": [r.to_dict() for r in self.return_requests],
         }
 
 
@@ -86,6 +118,7 @@ class OrderItem(db.Model):
     )
     product_name = db.Column(db.String(180), nullable=False)
     product_image = db.Column(db.String(500), nullable=True)
+    selected_variant = db.Column(db.String(120), nullable=True)
     quantity = db.Column(db.Integer, nullable=False)
     price = db.Column(db.Numeric(10, 2), nullable=False)
 
@@ -104,6 +137,7 @@ class OrderItem(db.Model):
             "product_id": self.product_id,
             "product_name": self.product_name,
             "product_image": self.product_image or "/static/images/prod-headphones.jpg",
+            "selected_variant": self.selected_variant or "Standard",
             "quantity": self.quantity,
             "price": float(self.price),
             "line_total": round(float(self.price) * self.quantity, 2),

@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}My Account — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Member Hub</span>
+    <h1 class="page-hero__title">Welcome, {{ current_user.name }}</h1>
+    <p class="page-hero__subtitle">Manage saved delivery addresses, loyalty points, and purchase history.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:18px; margin-bottom:28px;">
+      <div class="card-panel">
+        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">LOYALTY REWARDS BALANCE</div>
+        <div style="font-family:Manrope,sans-serif; font-size:2rem; font-weight:800; color:var(--coral); margin:6px 0;">{{ current_user.loyalty_points or 0 }} pts</div>
+        <div style="font-size:0.84rem; color:var(--muted);">Worth ${{ '%.2f'|format(((current_user.loyalty_points or 0) // 100) * 5) }} off at checkout (100 pts = $5)</div>
+      </div>
+      <div class="card-panel">
+        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">ACCOUNT EMAIL</div>
+        <div style="font-weight:700; font-size:1.05rem; margin:8px 0;">{{ current_user.email }}</div>
+        <a href="{{ url_for('orders.orders_page') }}" class="link-arrow" style="font-size:0.86rem;">View Purchase History &rarr;</a>
+      </div>
+      <div class="card-panel">
+        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">GIFT CARDS &amp; SUPPORT</div>
+        <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+          <a href="{{ url_for('features.gift_cards_page') }}" class="btn btn--outline btn--sm">Gift Cards</a>
+          <a href="{{ url_for('features.support_page') }}" class="btn btn--outline btn--sm">Help Desk</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="about-grid" style="align-items:start;">
+      <div class="card-panel">
+        <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:16px;">Saved Delivery Addresses</h2>
+        <div id="savedAddressesList" style="display:flex; flex-direction:column; gap:12px;">
+          {% if addresses %}
+            {% for addr in addresses %}
+            <div class="js-addr-card" data-id="{{ addr.id }}" style="padding:14px; border:1px solid var(--border); border-radius:var(--radius-sm); display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
+              <div>
+                <div style="font-weight:700; color:var(--charcoal);">{{ addr.label }} {% if addr.is_default %}<span class="pill pill--flash">Default</span>{% endif %}</div>
+                <div style="font-size:0.88rem; margin-top:4px;">{{ addr.full_name }} &middot; {{ addr.phone }}</div>
+                <div style="font-size:0.85rem; color:var(--muted);">{{ addr.street_address }}, {{ addr.city }} - {{ addr.postal_code }}</div>
+              </div>
+              <button type="button" class="btn btn--ghost btn--sm js-delete-addr" data-id="{{ addr.id }}" style="color:var(--danger);">Remove</button>
+            </div>
+            {% endfor %}
+          {% else %}
+            <p style="color:var(--muted); margin:0;">No saved addresses yet. Add one on the right for faster checkout.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:14px;">Add New Address</h2>
+        <form id="addAddressForm" novalidate>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="addrLabel">Label</label>
+              <input type="text" id="addrLabel" class="input" value="Home" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="addrFullName">Recipient Name</label>
+              <input type="text" id="addrFullName" class="input" value="{{ current_user.name }}" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="addrPhone">Phone</label>
+            <input type="tel" id="addrPhone" class="input" placeholder="+1 555 234 5678" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="addrStreet">Street Address</label>
+            <input type="text" id="addrStreet" class="input" placeholder="420 Mercer Street, Apt 5B" required>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="addrCity">City</label>
+              <input type="text" id="addrCity" class="input" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="addrPostal">PIN / Postal Code</label>
+              <input type="text" id="addrPostal" class="input" required>
+            </div>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:0.86rem; margin-bottom:14px; cursor:pointer;">
+            <input type="checkbox" id="addrDefault" checked> Set as default delivery address
+          </label>
+          <div class="form-error" id="addrFormError" style="margin-bottom:10px;"></div>
+          <button type="submit" class="btn btn--primary btn--full">Save Address</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("addAddressForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("addrFormError");
+    errEl.textContent = "";
+    const payload = {
+      label: document.getElementById("addrLabel").value.trim(),
+      full_name: document.getElementById("addrFullName").value.trim(),
+      phone: document.getElementById("addrPhone").value.trim(),
+      street_address: document.getElementById("addrStreet").value.trim(),
+      city: document.getElementById("addrCity").value.trim(),
+      postal_code: document.getElementById("addrPostal").value.trim(),
+      is_default: document.getElementById("addrDefault").checked,
+    };
+    const res = await fetch("/api/addresses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Could not save address.";
+      return;
+    }
+    window.location.reload();
+  });
+
+  document.getElementById("savedAddressesList").addEventListener("click", async (e) => {
+    const btn = e.target.closest(".js-delete-addr");
+    if (!btn) return;
+    const res = await fetch(`/api/addresses/${btn.dataset.id}`, { method: "DELETE" });
+    if (res.ok) window.location.reload();
+  });
+});
+</script>
+{% endblock %}

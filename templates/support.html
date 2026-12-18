@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Support &amp; FAQ — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Customer Care</span>
+    <h1 class="page-hero__title">Support &amp; Frequently Asked Questions</h1>
+    <p class="page-hero__subtitle">Answers on delivery, coupons, loyalty points, returns, and order tracking.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container about-grid" style="align-items:start;">
+    <div class="card-panel">
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:14px;">Frequently Asked Questions</h2>
+      <input type="search" id="faqSearch" class="input" placeholder="Filter questions..." style="margin-bottom:16px;">
+
+      <div id="faqList" style="display:flex; flex-direction:column; gap:10px;">
+        <details class="faq-item" open style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
+          <summary style="font-weight:700; cursor:pointer;">How do I track or cancel my order?</summary>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Open <a href="/orders" style="color:var(--coral); font-weight:600;">My Orders</a> to view the 5-step live tracking timeline, download your PDF invoice, or cancel Pending/Confirmed orders directly.</p>
+        </details>
+        <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
+          <summary style="font-weight:700; cursor:pointer;">Which promo coupons and gift cards can I test?</summary>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Try <strong>VELORA10</strong> (10% off $40+), <strong>WELCOME20</strong> ($20 off $100+), <strong>FLASH15</strong> (15% off $150+), or demo gift card <strong>VLR-GIFT-50</strong>.</p>
+        </details>
+        <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
+          <summary style="font-weight:700; cursor:pointer;">How do VELORA Loyalty Points work?</summary>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">You earn 1 point per $1 spent on every order. Every 100 points can be redeemed for $5.00 off at checkout.</p>
+        </details>
+        <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
+          <summary style="font-weight:700; cursor:pointer;">How do returns and refunds work?</summary>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Once an order reaches <strong>Delivered</strong> status, a <em>Return / Refund</em> button appears in My Orders so you can submit a request tracked directly by our team.</p>
+        </details>
+      </div>
+    </div>
+
+    <div class="card-panel">
+      <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:14px;">Send Us a Message</h2>
+      <form id="supportForm" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="supName">Your Name</label>
+          <input type="text" id="supName" class="input" value="{{ current_user.name if current_user else '' }}" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="supEmail">Email Address</label>
+          <input type="email" id="supEmail" class="input" value="{{ current_user.email if current_user else '' }}" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="supSubject">Subject</label>
+          <input type="text" id="supSubject" class="input" placeholder="Delivery inquiry, sizing, order help..." required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="supMessage">Message</label>
+          <textarea id="supMessage" class="textarea" rows="4" required></textarea>
+        </div>
+        <div class="form-error" id="supError" style="margin-bottom:10px;"></div>
+        <button type="submit" class="btn btn--primary btn--full">Submit Support Request</button>
+      </form>
+      <div id="supSuccess" style="margin-top:12px;"></div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("faqSearch").addEventListener("input", (e) => {
+    const q = e.target.value.toLowerCase();
+    document.querySelectorAll(".faq-item").forEach((el) => {
+      el.style.display = el.textContent.toLowerCase().includes(q) ? "block" : "none";
+    });
+  });
+
+  document.getElementById("supportForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("supError");
+    const okEl = document.getElementById("supSuccess");
+    errEl.textContent = "";
+    okEl.innerHTML = "";
+
+    const res = await fetch("/api/support", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("supName").value.trim(),
+        email: document.getElementById("supEmail").value.trim(),
+        subject: document.getElementById("supSubject").value.trim(),
+        message: document.getElementById("supMessage").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Could not submit message.";
+      return;
+    }
+    e.target.reset();
+    okEl.innerHTML = `<div style="padding:12px; border-radius:8px; background:var(--success-soft); color:var(--success); font-size:0.88rem;">${window.VeloraUI.escapeHtml(data.message)}</div>`;
+  });
+});
+</script>
+{% endblock %}

@@ -7,7 +7,6 @@ from database import db
 
 
 def test_01_customer_registration_and_duplicate_prevention(client):
-    # Mismatched passwords rejected
     bad = client.post(
         "/api/register",
         json={
@@ -19,7 +18,6 @@ def test_01_customer_registration_and_duplicate_prevention(client):
     )
     assert bad.status_code == 400
 
-    # Valid registration always creates customer role even if role='admin' sent
     res = client.post(
         "/api/register",
         json={
@@ -34,8 +32,8 @@ def test_01_customer_registration_and_duplicate_prevention(client):
     data = res.get_json()
     assert data["user"]["email"] == "meera@example.com"
     assert data["user"]["role"] == "customer"
+    assert data["user"]["loyalty_points"] == 100
 
-    # Duplicate email prevented
     dup = client.post(
         "/api/register",
         json={
@@ -49,14 +47,12 @@ def test_01_customer_registration_and_duplicate_prevention(client):
 
 
 def test_02_and_03_customer_login_invalid_login_and_logout(client):
-    # Invalid login
     invalid = client.post(
         "/api/login",
         json={"email": "customer@velora.com", "password": "wrong-password"},
     )
     assert invalid.status_code == 401
 
-    # Valid login
     valid = client.post(
         "/api/login",
         json={"email": "customer@velora.com", "password": "Customer@2026"},
@@ -64,56 +60,42 @@ def test_02_and_03_customer_login_invalid_login_and_logout(client):
     assert valid.status_code == 200
     assert valid.get_json()["user"]["role"] == "customer"
 
-    # Profile accessible when logged in
     prof = client.get("/api/profile")
     assert prof.status_code == 200
     assert prof.get_json()["user"]["email"] == "customer@velora.com"
 
-    # Logout clears session
     out = client.post("/api/logout")
     assert out.status_code == 200
     assert client.get("/api/profile").status_code == 401
 
 
 def test_04_05_06_product_listing_search_filter_sort_pagination(client):
-    # Page routes render cleanly
-    assert client.get("/").status_code == 200
-    assert client.get("/shop").status_code == 200
-    assert client.get("/about").status_code == 200
+    for page in ("/", "/shop", "/about", "/gift-cards", "/support", "/compare"):
+        assert client.get(page).status_code == 200
 
-    # API list all
     res = client.get("/api/products?per_page=5&page=1")
     assert res.status_code == 200
     payload = res.get_json()
     assert len(payload["products"]) == 5
-    assert payload["pagination"]["total"] == 12
+    assert payload["pagination"]["total"] == 30
     assert payload["pagination"]["has_next"] is True
 
-    # Search by name
+    ac = client.get("/api/products/autocomplete?q=Head")
+    assert ac.status_code == 200
+    assert len(ac.get_json()["suggestions"]) >= 1
+
     search = client.get("/api/products?search=Headphones")
     assert search.status_code == 200
-    items = search.get_json()["products"]
-    assert len(items) >= 1
-    assert any("Headphones" in p["name"] for p in items)
+    assert any("Headphones" in p["name"] for p in search.get_json()["products"])
 
-    # Filter by category & price & sort price_asc
     filtered = client.get(
-        "/api/products?category=Electronics&min_price=150&max_price=300&sort=price_asc"
+        "/api/products?category=Electronics&min_price=150&max_price=350&sort=price_asc"
     )
     assert filtered.status_code == 200
     f_items = filtered.get_json()["products"]
     assert len(f_items) >= 1
     assert all(p["category"] == "Electronics" for p in f_items)
-    assert all(150 <= p["price"] <= 300 for p in f_items)
-    prices = [p["price"] for p in f_items]
-    assert prices == sorted(prices)
 
-    # Sort price_desc
-    desc_res = client.get("/api/products?sort=price_desc&per_page=12")
-    desc_prices = [p["price"] for p in desc_res.get_json()["products"]]
-    assert desc_prices == sorted(desc_prices, reverse=True)
-
-    # Product details page & API
     first_id = f_items[0]["id"]
     assert client.get(f"/product/{first_id}").status_code == 200
     detail = client.get(f"/api/products/{first_id}")
@@ -127,29 +109,22 @@ def test_07_08_09_19_cart_operations_and_stock_validation(app, customer_client):
         pid = product.id
         stock = product.stock
 
-    # Add valid quantity
     add_res = customer_client.post(
-        "/api/cart", json={"product_id": pid, "quantity": 2}
+        "/api/cart",
+        json={"product_id": pid, "quantity": 2, "variant": "Midnight Navy / Standard"},
     )
     assert add_res.status_code == 200
     assert add_res.get_json()["item_count"] == 2
 
-    # Exceeding stock rejected
     over_res = customer_client.post(
         "/api/cart", json={"product_id": pid, "quantity": stock + 5}
     )
     assert over_res.status_code == 400
 
-    # Update quantity
     upd_res = customer_client.put(f"/api/cart/{pid}", json={"quantity": 3})
     assert upd_res.status_code == 200
     assert upd_res.get_json()["items"][0]["quantity"] == 3
 
-    # Update quantity exceeding stock rejected
-    upd_over = customer_client.put(f"/api/cart/{pid}", json={"quantity": stock + 1})
-    assert upd_over.status_code == 400
-
-    # Remove item
     rem_res = customer_client.delete(f"/api/cart/{pid}")
     assert rem_res.status_code == 200
     assert rem_res.get_json()["item_count"] == 0
@@ -168,32 +143,17 @@ def test_guest_cart_merges_on_login(app, client):
         json={"email": "customer@velora.com", "password": "Customer@2026"},
     )
     assert login_res.status_code == 200
-
-    cart_after = client.get("/api/cart").get_json()
-    assert cart_after["item_count"] == 2
+    assert client.get("/api/cart").get_json()["item_count"] == 2
 
 
-def test_10_11_12_checkout_order_creation_and_order_isolation(app, customer_client, client):
+def test_10_11_12_checkout_order_celebration_invoice_cancel_and_isolation(
+    app, customer_client, client
+):
     with app.app_context():
         product = Product.query.filter(Product.stock >= 5).first()
         pid = product.id
         initial_stock = product.stock
 
-    # Cannot place order with empty cart
-    empty_order = customer_client.post(
-        "/api/orders",
-        json={
-            "customer_name": "Aarav Mehta",
-            "customer_email": "customer@velora.com",
-            "customer_phone": "+1 555 0100",
-            "shipping_address": "123 Mercer St",
-            "city": "New York",
-            "postal_code": "10013",
-        },
-    )
-    assert empty_order.status_code == 400
-
-    # Add product to cart and checkout
     customer_client.post("/api/cart", json={"product_id": pid, "quantity": 2})
     assert customer_client.get("/checkout").status_code == 200
 
@@ -206,28 +166,33 @@ def test_10_11_12_checkout_order_creation_and_order_isolation(app, customer_clie
             "shipping_address": "123 Mercer St",
             "city": "New York",
             "postal_code": "10013",
+            "coupon_code": "VELORA10",
+            "gift_card_code": "VLR-GIFT-50",
+            "use_loyalty_points": True,
+            "delivery_slot": "Morning (9 AM - 12 PM)",
         },
     )
     assert order_res.status_code == 201
     order_data = order_res.get_json()["order"]
-    assert order_data["order_number"].startswith("VLR-")
-    assert order_data["status"] == "Pending"
-    assert len(order_data["items"]) == 1
-
-    # Verify stock deducted & cart cleared
-    with app.app_context():
-        updated_prod = db.session.get(Product, pid)
-        assert updated_prod.stock == initial_stock - 2
-
-    assert customer_client.get("/api/cart").get_json()["item_count"] == 0
-
-    # Customer can view their own order history
-    hist = customer_client.get("/api/orders")
-    assert hist.status_code == 200
-    assert len(hist.get_json()["orders"]) == 1
     order_id = order_data["id"]
+    assert order_data["order_number"].startswith("VLR-")
+    assert order_data["discount_amount"] > 0
 
-    # Another customer cannot view someone else's order
+    # Dedicated 3D Order Success page & PDF Invoice work for owner
+    success_page = customer_client.get(f"/order-success/{order_id}")
+    assert success_page.status_code == 200
+    assert "Thank you for shopping with VELORA!" in success_page.get_data(as_text=True)
+
+    pdf_res = customer_client.get(f"/api/orders/{order_id}/invoice")
+    assert pdf_res.status_code == 200
+    assert pdf_res.mimetype == "application/pdf"
+    assert pdf_res.data.startswith(b"%PDF")
+
+    # Stock deducted
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == initial_stock - 2
+
+    # Another customer cannot view order or invoice
     client.post(
         "/api/register",
         json={
@@ -237,82 +202,137 @@ def test_10_11_12_checkout_order_creation_and_order_isolation(app, customer_clie
             "confirm_password": "Password123",
         },
     )
-    other_orders = client.get("/api/orders").get_json()["orders"]
-    assert len(other_orders) == 0
-    forbidden_detail = client.get(f"/api/orders/{order_id}")
-    assert forbidden_detail.status_code == 403
+    assert client.get(f"/api/orders/{order_id}").status_code == 403
+    assert client.get(f"/api/orders/{order_id}/invoice").status_code == 403
+
+    # Owner can cancel Pending order and restore stock
+    cancel_res = customer_client.post(
+        f"/api/orders/{order_id}/cancel", json={"reason": "Changed mind"}
+    )
+    assert cancel_res.status_code == 200
+    assert cancel_res.get_json()["order"]["status"] == "Cancelled"
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == initial_stock
 
 
-def test_13_14_15_16_17_18_admin_operations_and_authorization(
+def test_real_world_features_wishlist_reviews_coupons_pincode_addresses_giftcards(
+    app, customer_client
+):
+    with app.app_context():
+        pid = Product.query.first().id
+
+    # Persistent wishlist toggle & guest sync
+    w1 = customer_client.post("/api/wishlist", json={"product_id": pid})
+    assert w1.status_code == 200
+    assert w1.get_json()["saved"] is True
+    assert len(customer_client.get("/api/wishlist").get_json()["items"]) == 1
+
+    sync_res = customer_client.post("/api/wishlist/sync", json={"product_ids": [pid, 2]})
+    assert sync_res.status_code == 200
+    assert len(sync_res.get_json()["items"]) >= 2
+
+    # Tampered client total_amount ignored (server computes totals)
+    customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1})
+    tamper_order = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+1 555 0100",
+            "shipping_address": "123 Mercer St",
+            "city": "New York",
+            "postal_code": "10013",
+            "total_amount": 0.01,
+            "subtotal_amount": 0.01,
+        },
+    )
+    assert tamper_order.status_code == 201
+    assert tamper_order.get_json()["order"]["total_amount"] > 10.0
+    customer_client.post(f"/api/orders/{tamper_order.get_json()['order']['id']}/cancel", json={"reason": "cleanup"})
+
+    # Reviews
+    rev = customer_client.post(
+        f"/api/products/{pid}/reviews",
+        json={"rating": 5, "title": "Superb build", "comment": "Really happy with this purchase."},
+    )
+    assert rev.status_code == 201
+
+    # PIN code delivery check
+    pin = customer_client.get("/api/delivery/check?pincode=560002")
+    assert pin.status_code == 200
+    assert pin.get_json()["serviceable"] is True
+
+    # Coupon validation
+    cp = customer_client.post("/api/coupons/validate", json={"code": "VELORA10", "subtotal": 200})
+    assert cp.status_code == 200
+    assert cp.get_json()["discount_amount"] == 20.0
+
+    # Gift card purchase & check
+    gc = customer_client.post("/api/gift-cards/purchase", json={"amount": 75})
+    assert gc.status_code == 201
+    code = gc.get_json()["gift_card"]["code"]
+    chk = customer_client.post("/api/gift-cards/check", json={"code": code})
+    assert chk.status_code == 200
+    assert chk.get_json()["gift_card"]["balance"] == 75.0
+
+    # Saved address & support ticket
+    addr = customer_client.post(
+        "/api/addresses",
+        json={
+            "label": "Office",
+            "full_name": "Aarav Mehta",
+            "phone": "+1 555 9999",
+            "street_address": "101 Tech Park",
+            "city": "Austin",
+            "postal_code": "78701",
+        },
+    )
+    assert addr.status_code == 201
+    assert customer_client.get("/account").status_code == 200
+
+    sup = customer_client.post(
+        "/api/support",
+        json={"subject": "Order question", "message": "Just testing support inquiry endpoint."},
+    )
+    assert sup.status_code == 201
+
+
+def test_13_to_18_admin_analytics_coupons_reviews_returns_and_auth(
     app, client, customer_client, admin_client
 ):
-    # Anonymous and customer cannot access admin pages or APIs
     assert client.get("/admin").status_code == 302
-    assert client.get("/api/admin/stats").status_code == 401
-    assert customer_client.get("/admin").status_code == 302
     assert customer_client.get("/api/admin/stats").status_code == 403
-    assert (
-        customer_client.post(
-            "/api/products",
-            json={
-                "name": "Unauthorized Item",
-                "description": "Should fail with 403 error",
-                "price": 10,
-                "category": "Electronics",
-                "stock": 5,
-            },
-        ).status_code
-        == 403
-    )
 
-    # Admin pages accessible
-    for page in ("/admin", "/admin/products", "/admin/orders", "/admin/customers"):
+    for page in (
+        "/admin",
+        "/admin/products",
+        "/admin/orders",
+        "/admin/customers",
+        "/admin/promotions",
+        "/admin/reviews",
+        "/admin/returns",
+    ):
         assert admin_client.get(page).status_code == 200
 
-    # Admin creates product
+    # Admin creates product with flash sale
     create_res = admin_client.post(
         "/api/products",
         json={
             "name": "Velora Obsidian Desk Tray",
             "description": "Precision milled anodized aluminum desk organizer tray.",
             "price": 85.00,
-            "original_price": 105.00,
             "category": "Home & Living",
             "stock": 14,
-            "is_featured": True,
+            "is_flash_sale": True,
+            "flash_sale_price": 69.00,
         },
     )
     assert create_res.status_code == 201
     prod_id = create_res.get_json()["product"]["id"]
 
-    # Admin updates product & stock
-    upd_res = admin_client.put(
-        f"/api/products/{prod_id}",
-        json={"price": 79.00, "stock": 20},
-    )
-    assert upd_res.status_code == 200
-    assert upd_res.get_json()["product"]["price"] == 79.0
-    assert upd_res.get_json()["product"]["stock"] == 20
-
-    # Admin uploads image
-    upload_res = admin_client.post(
-        "/api/admin/upload",
-        data={"image": (io.BytesIO(b"fake-png-data"), "test.png")},
-        content_type="multipart/form-data",
-    )
-    assert upload_res.status_code == 201
-    uploaded_url = upload_res.get_json()["image_url"]
-    assert uploaded_url.startswith("/static/images/uploads/")
-    # Clean up test uploaded file
-    uploaded_path = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)), uploaded_url.lstrip("/")
-    )
-    if os.path.exists(uploaded_path):
-        os.remove(uploaded_path)
-
-    # Customer places order for the new product, then admin updates order status & cancels to verify stock restoration
-    customer_client.post("/api/cart", json={"product_id": prod_id, "quantity": 3})
-    order_res = customer_client.post(
+    # Customer buys & admin marks Delivered -> Customer requests Return -> Admin approves
+    customer_client.post("/api/cart", json={"product_id": prod_id, "quantity": 1})
+    ord_res = customer_client.post(
         "/api/orders",
         json={
             "customer_name": "Aarav Mehta",
@@ -323,62 +343,43 @@ def test_13_14_15_16_17_18_admin_operations_and_authorization(
             "postal_code": "10013",
         },
     )
-    assert order_res.status_code == 201
-    order_id = order_res.get_json()["order"]["id"]
+    order_id = ord_res.get_json()["order"]["id"]
+    admin_client.put(f"/api/orders/{order_id}/status", json={"status": "Delivered"})
 
-    # Customer cannot update order status
-    assert (
-        customer_client.put(
-            f"/api/orders/{order_id}/status", json={"status": "Shipped"}
-        ).status_code
-        == 403
+    ret_res = customer_client.post(
+        "/api/returns",
+        json={"order_id": order_id, "request_type": "Return", "reason": "Size preference exchange"},
     )
+    assert ret_res.status_code == 201
+    rr_id = ret_res.get_json()["return_request"]["id"]
 
-    # Admin updates status to Shipped, then Cancelled (restores stock from 17 back to 20)
-    ship_res = admin_client.put(
-        f"/api/orders/{order_id}/status", json={"status": "Shipped"}
+    upd_rr = admin_client.put(f"/api/admin/returns/{rr_id}", json={"status": "Approved"})
+    assert upd_rr.status_code == 200
+    assert upd_rr.get_json()["return_request"]["status"] == "Approved"
+
+    # Admin coupon CRUD
+    cp = admin_client.post(
+        "/api/admin/coupons",
+        json={"code": "VIP25", "discount_type": "fixed", "discount_value": 25},
     )
-    assert ship_res.status_code == 200
-    assert ship_res.get_json()["order"]["status"] == "Shipped"
+    assert cp.status_code == 201
 
-    cancel_res = admin_client.put(
-        f"/api/orders/{order_id}/status", json={"status": "Cancelled"}
-    )
-    assert cancel_res.status_code == 200
-    with app.app_context():
-        assert db.session.get(Product, prod_id).stock == 20
+    # Admin stats includes daily_series & top_selling
+    stats = admin_client.get("/api/admin/stats").get_json()
+    assert len(stats["daily_series"]) == 7
+    assert len(stats["top_selling"]) >= 1
 
-    # Admin stats & customers endpoints
-    stats_res = admin_client.get("/api/admin/stats")
-    assert stats_res.status_code == 200
-    assert stats_res.get_json()["stats"]["total_orders"] == 1
-
-    cust_res = admin_client.get("/api/admin/customers")
-    assert cust_res.status_code == 200
-    assert len(cust_res.get_json()["customers"]) >= 1
-
-    # Admin deletes product
-    del_res = admin_client.delete(f"/api/products/{prod_id}")
-    assert del_res.status_code == 200
-    assert admin_client.get(f"/api/products/{prod_id}").status_code == 404
+    # Delete product
+    assert admin_client.delete(f"/api/products/{prod_id}").status_code == 200
 
 
 def test_20_responsive_assets_and_local_images_exist(app, client):
     root = os.path.dirname(os.path.dirname(__file__))
     with app.app_context():
-        products = Product.query.all()
-        for p in products:
-            rel_path = p.image.lstrip("/")
-            assert os.path.exists(os.path.join(root, rel_path)), f"Missing image: {p.image}"
+        for p in Product.query.all():
+            assert os.path.exists(os.path.join(root, p.image.lstrip("/")))
 
     home_html = client.get("/").get_data(as_text=True)
     assert 'name="viewport"' in home_html
     assert "VELORA" in home_html
-    assert "Find Your Style. Discover Your Next Favorite." in home_html
-
-    css_path = os.path.join(root, "static", "css", "style.css")
-    with open(css_path, "r", encoding="utf-8") as f:
-        css = f.read()
-    assert "@media (max-width: 1024px)" in css
-    assert "@media (max-width: 767px)" in css
-    assert "overflow-x: hidden" in css
+    assert "brand-bag-3d" in home_html

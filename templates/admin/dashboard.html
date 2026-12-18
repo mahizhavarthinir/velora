@@ -1,6 +1,6 @@
 {% extends "admin/base_admin.html" %}
-{% block title %}Admin Overview — VELORA{% endblock %}
-{% block page_heading %}Store Overview{% endblock %}
+{% block title %}Analytics &amp; Overview — VELORA Admin{% endblock %}
+{% block page_heading %}Sales Analytics &amp; Overview{% endblock %}
 
 {% block admin_content %}
 <div class="kpi-grid">
@@ -12,7 +12,7 @@
   <div class="kpi-card">
     <div class="kpi-card__label">Total Customers</div>
     <div class="kpi-card__value" id="kpiCustomers">--</div>
-    <div class="kpi-card__sub">Registered storefront accounts</div>
+    <div class="kpi-card__sub">Registered accounts</div>
   </div>
   <div class="kpi-card">
     <div class="kpi-card__label">Total Orders</div>
@@ -22,7 +22,42 @@
   <div class="kpi-card">
     <div class="kpi-card__label">Total Revenue</div>
     <div class="kpi-card__value" id="kpiRevenue">$--</div>
-    <div class="kpi-card__sub">Excluding cancelled orders</div>
+    <div class="kpi-card__sub" id="kpiSalesWindow">Daily / Weekly / Monthly</div>
+  </div>
+</div>
+
+<!-- Sales Breakdown & Chart -->
+<div class="admin-grid-2" style="margin-bottom:24px;">
+  <div class="table-card" style="padding:20px 22px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <div>
+        <h2 style="font-size:1.08rem; font-weight:800;">7-Day Revenue Trend</h2>
+        <div style="font-size:0.8rem; color:var(--muted);" id="salesSummaryLine">Daily: -- &middot; Weekly: -- &middot; Monthly: --</div>
+      </div>
+      <span class="pill pill--flash">Live MySQL</span>
+    </div>
+    <div class="chart-bars" id="revenueChartBars"></div>
+  </div>
+
+  <div class="table-card">
+    <div class="table-card__header">
+      <h2 style="font-size:1.08rem; font-weight:800;">Top-Selling Products</h2>
+      <span id="pendingReturnsBadge" class="pill pill--new">0 returns</span>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th>Units</th>
+            <th>Revenue</th>
+          </tr>
+        </thead>
+        <tbody id="topSellingBody">
+          <tr><td colspan="3" style="color:var(--muted);">Loading top products...</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </div>
 

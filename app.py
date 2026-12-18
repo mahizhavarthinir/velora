@@ -25,33 +25,47 @@ def create_app(config_name: str | None = None) -> Flask:
     from routes.cart import cart_bp
     from routes.orders import orders_bp
     from routes.admin import admin_bp
+    from routes.features import features_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(products_bp)
     app.register_blueprint(cart_bp)
     app.register_blueprint(orders_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(features_bp)
 
     @app.context_processor
     def inject_globals():
         user = None
         cart_count = 0
         categories = []
+        unread_notifications = 0
         try:
             user = get_current_user()
             summary = get_cart_summary(user.id if user else None)
             cart_count = summary["item_count"]
             from models.product import Category
+            from models.extras import Notification
 
             categories = Category.query.order_by(Category.id.asc()).all()
+            if user:
+                unread_notifications = Notification.query.filter_by(
+                    user_id=user.id, is_read=False
+                ).count()
         except Exception:
-            # Keep templates renderable even if DB isn't initialized yet
             pass
         return {
             "current_user": user,
             "cart_count": cart_count,
             "nav_categories": categories,
+            "unread_notifications": unread_notifications,
         }
+
+    @app.errorhandler(403)
+    def forbidden(err):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Access denied."}), 403
+        return render_template("error.html", code=403, title="Access Denied", message="You do not have permission to view this page."), 403
 
     @app.errorhandler(404)
     def not_found(err):
@@ -67,7 +81,7 @@ def create_app(config_name: str | None = None) -> Flask:
 
     @app.cli.command("init-db")
     def init_db_command():
-        """Create tables and seed initial VELORA data in MySQL."""
+        """Create/upgrade tables and seed initial VELORA data in MySQL."""
         init_db_and_seed()
         print("VELORA database initialized and seeded successfully.")
 

@@ -2,6 +2,9 @@
 {% block title %}{{ product.name }} — VELORA{% endblock %}
 
 {% block content %}
+{% set gallery = product.get_gallery() %}
+{% set variants = product.get_variants() %}
+
 <section class="section section--tight">
   <div class="container">
     <nav class="breadcrumb" aria-label="Breadcrumb">
@@ -11,46 +14,80 @@
       <span>/</span>
       <a href="{{ url_for('products.shop_page', category=product.category) }}">{{ product.category }}</a>
       <span>/</span>
-      <span style="color:var(--navy); font-weight:600;">{{ product.name }}</span>
+      <span style="color:var(--charcoal); font-weight:600;">{{ product.name }}</span>
     </nav>
 
     <div class="product-detail">
-      <div class="product-detail__gallery">
-        <img src="{{ product.image }}" alt="{{ product.name }}">
+      <div>
+        <div class="gallery-main" id="zoomContainer">
+          <img src="{{ gallery[0] }}" alt="{{ product.name }}" id="mainGalleryImage">
+        </div>
+        {% if gallery|length > 1 %}
+        <div class="gallery-thumbs">
+          {% for img_url in gallery %}
+          <button type="button" class="gallery-thumb {% if loop.first %}is-active{% endif %}" data-img="{{ img_url }}" aria-label="View product angle {{ loop.index }}">
+            <img src="{{ img_url }}" alt="">
+          </button>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
 
       <div class="product-detail__info">
-        <span class="section__eyebrow">{{ product.category }}</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="section__eyebrow" style="margin:0;">{{ product.category }} &middot; {{ product.subcategory or product.category }}</span>
+          {% if product.active_flash_sale %}
+          <span class="pill pill--flash">Flash Deal</span>
+          {% endif %}
+        </div>
+
         <h1 class="product-detail__title">{{ product.name }}</h1>
 
         <div class="product-card__rating" style="margin-bottom:0;">
           <span class="star-icon">&#9733;</span>
-          <strong>{{ '%.1f'|format(product.rating|float) }}</strong>
-          <span>({{ product.review_count }} verified reviews)</span>
+          <strong id="detailAvgRating">{{ '%.1f'|format(product.rating|float) }}</strong>
+          <span id="detailReviewCount">({{ product.review_count }} verified reviews)</span>
         </div>
 
         <div class="product-detail__price-row">
-          <span class="product-detail__price">${{ '%.2f'|format(product.price|float) }}</span>
-          {% if product.original_price %}
+          <span class="product-detail__price">${{ '%.2f'|format(product.effective_price) }}</span>
+          {% if product.active_flash_sale %}
+          <span class="price-original" style="font-size:1.1rem;">${{ '%.2f'|format(product.price|float) }}</span>
+          {% elif product.original_price %}
           <span class="price-original" style="font-size:1.1rem;">${{ '%.2f'|format(product.original_price|float) }}</span>
+          {% endif %}
+          {% if product.discount_percent > 0 %}
           <span class="pill pill--discount">Save {{ product.discount_percent }}%</span>
           {% endif %}
         </div>
 
         <p class="product-detail__description">{{ product.description }}</p>
 
+        <!-- Product Variants -->
+        <div class="variant-group">
+          <div class="form-label">Color: <span id="selectedColorLabel">{{ variants.colors[0] }}</span></div>
+          <div class="variant-chips" id="colorChips">
+            {% for color in variants.colors %}
+            <button type="button" class="variant-chip {% if loop.first %}is-selected{% endif %}" data-color="{{ color }}">{{ color }}</button>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="variant-group">
+          <div class="form-label">Size / Edition: <span id="selectedSizeLabel">{{ variants.sizes[0] }}</span></div>
+          <div class="variant-chips" id="sizeChips">
+            {% for size in variants.sizes %}
+            <button type="button" class="variant-chip {% if loop.first %}is-selected{% endif %}" data-size="{{ size }}">{{ size }}</button>
+            {% endfor %}
+          </div>
+        </div>
+
         {% if product.stock > 5 %}
-        <div class="stock-status stock-status--in">
-          In Stock &middot; {{ product.stock }} units ready to ship
-        </div>
+        <div class="stock-status stock-status--in">In Stock &middot; {{ product.stock }} units ready to ship</div>
         {% elif product.stock > 0 %}
-        <div class="stock-status stock-status--low">
-          Low Stock &middot; Only {{ product.stock }} left
-        </div>
+        <div class="stock-status stock-status--low">Low Stock &middot; Only {{ product.stock }} left</div>
         {% else %}
-        <div class="stock-status stock-status--out">
-          Currently Out of Stock
-        </div>
+        <div class="stock-status stock-status--out">Currently Out of Stock</div>
         {% endif %}
 
         <div class="detail-purchase-row">
@@ -73,21 +110,138 @@
 
           <button
             type="button"
-            class="btn btn--outline btn--lg wishlist-toggle-btn"
+            id="detailBuyNowBtn"
+            class="btn btn--accent btn--lg"
+            data-product-id="{{ product.id }}"
+            data-max-stock="{{ product.stock }}"
+            {% if product.stock <= 0 %}disabled{% endif %}
+          >
+            Buy Now
+          </button>
+
+          <button
+            type="button"
+            class="btn btn--outline wishlist-toggle-btn"
             data-wishlist-id="{{ product.id }}"
             data-wishlist-name="{{ product.name }}"
-            data-wishlist-price="{{ '%.2f'|format(product.price|float) }}"
+            data-wishlist-price="{{ '%.2f'|format(product.effective_price) }}"
             data-wishlist-image="{{ product.image }}"
           >
             Save
           </button>
         </div>
 
-        <div style="margin-top:28px; padding-top:20px; border-top:1px solid var(--border); display:grid; gap:10px; font-size:0.86rem; color:var(--muted);">
-          <div>&#10003; Free express shipping on orders over $150</div>
-          <div>&#10003; 30-day complimentary returns &amp; exchanges</div>
-          <div>&#10003; 1-year VELORA quality assurance</div>
+        <!-- PIN Code Delivery Availability Checker -->
+        <div class="pincode-box">
+          <div class="form-label" style="margin-bottom:8px;">Check Delivery Availability</div>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="pincodeInput" class="input" placeholder="Enter PIN / Postal Code (e.g. 10013 or 560001)" style="padding:9px 12px;">
+            <button type="button" id="checkPincodeBtn" class="btn btn--dark btn--sm">Check</button>
+          </div>
+          <div id="pincodeResult" style="margin-top:8px; font-size:0.84rem;"></div>
         </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+{% if frequently_bought %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="card-panel">
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px;">
+        <div>
+          <span class="section__eyebrow">Complete The Experience</span>
+          <h2 style="font-size:1.35rem; font-weight:800;">Frequently Bought Together</h2>
+        </div>
+        {% set bundle_total = product.effective_price + (frequently_bought | sum(attribute='effective_price')) %}
+        <button
+          type="button"
+          id="addBundleBtn"
+          class="btn btn--primary"
+          data-bundle-ids="{{ ([product.id] + (frequently_bought | map(attribute='id') | list)) | join(',') }}"
+        >
+          Add All {{ 1 + frequently_bought|length }} to Cart &middot; ${{ '%.2f'|format(bundle_total) }}
+        </button>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin-top:20px;">
+        <div style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px;">
+          <img src="{{ product.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
+          <div>
+            <div style="font-weight:700; font-size:0.9rem;">{{ product.name }}</div>
+            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;">${{ '%.2f'|format(product.effective_price) }}</div>
+          </div>
+        </div>
+        {% for fbt in frequently_bought %}
+        <span style="font-weight:800; color:var(--muted);">+</span>
+        <a href="{{ url_for('products.product_details_page', product_id=fbt.id) }}" style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px;">
+          <img src="{{ fbt.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
+          <div>
+            <div style="font-weight:700; font-size:0.9rem;">{{ fbt.name }}</div>
+            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;">${{ '%.2f'|format(fbt.effective_price) }}</div>
+          </div>
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<!-- Customer Reviews & Ratings -->
+<section class="section section--tight" id="reviewsSection">
+  <div class="container">
+    <div class="about-grid" style="align-items:start;">
+      <div class="card-panel">
+        <span class="section__eyebrow">Verified Feedback</span>
+        <h2 style="font-size:1.35rem; font-weight:800; margin-bottom:16px;">Customer Reviews</h2>
+        <div id="reviewsList" style="display:flex; flex-direction:column; gap:14px;">
+          {% if reviews %}
+            {% for r in reviews %}
+            <div style="padding-bottom:14px; border-bottom:1px solid var(--border);">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <strong>{{ r.reviewer_name }}</strong>
+                <span class="star-icon">{% for _ in range(r.rating) %}&#9733;{% endfor %}</span>
+              </div>
+              <div style="font-weight:700; font-size:0.94rem; margin-bottom:4px;">{{ r.title }}</div>
+              <p style="margin:0; font-size:0.88rem; color:var(--muted);">{{ r.comment }}</p>
+            </div>
+            {% endfor %}
+          {% else %}
+            <p style="color:var(--muted); margin:0;">No customer reviews yet. Be the first to review this item!</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <h3 style="font-size:1.15rem; font-weight:800; margin-bottom:12px;">Write a Review</h3>
+        {% if current_user %}
+        <form id="reviewForm" data-product-id="{{ product.id }}" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="revRating">Rating</label>
+            <select id="revRating" class="select">
+              <option value="5">5 Stars — Exceptional</option>
+              <option value="4">4 Stars — Very Good</option>
+              <option value="3">3 Stars — Good</option>
+              <option value="2">2 Stars — Fair</option>
+              <option value="1">1 Star — Needs Improvement</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="revTitle">Headline</label>
+            <input type="text" id="revTitle" class="input" placeholder="Summarize your experience" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="revComment">Your Review</label>
+            <textarea id="revComment" class="textarea" rows="3" placeholder="Share quality, fit, or performance details..." required></textarea>
+          </div>
+          <div class="form-error" id="reviewFormError" style="margin-bottom:10px;"></div>
+          <button type="submit" class="btn btn--primary">Publish Review</button>
+        </form>
+        {% else %}
+        <p style="color:var(--muted); margin:0 0 14px;">Sign in to leave a verified product review.</p>
+        <a href="{{ url_for('auth.login_page', next=request.path) }}" class="btn btn--outline">Sign In to Review</a>
+        {% endif %}
       </div>
     </div>
   </div>

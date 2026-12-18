@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}VELORA — Discover More. Shop Better.{% endblock %}</title>
-  <meta name="description" content="VELORA — Thoughtfully curated electronics, fashion, home living, accessories, and beauty essentials.">
+  <meta name="description" content="VELORA — Warm, curated shopping across electronics, fashion, home living, accessories, and botanical beauty.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
@@ -16,16 +16,39 @@
   data-user-role="{{ current_user.role if current_user else 'guest' }}"
   data-user-name="{{ current_user.name if current_user else '' }}"
   data-user-email="{{ current_user.email if current_user else '' }}"
+  data-loyalty-points="{{ current_user.loyalty_points if current_user else 0 }}"
 >
   <div class="announcement-bar">
-    Complimentary express shipping on orders over <strong>$150</strong> &middot; Easy 30-day returns
+    Use code <strong>VELORA10</strong> for 10% off &middot; Free express delivery above <strong>$150</strong> &middot; <a href="{{ url_for('features.gift_cards_page') }}" style="text-decoration:underline;">Shop Gift Cards</a>
   </div>
 
   <header class="site-header">
     <div class="container">
       <nav class="nav-bar" aria-label="Primary Navigation">
-        <a href="{{ url_for('products.home_page') }}" class="brand-logo">
-          <span class="brand-mark">V</span>
+        <a href="{{ url_for('products.home_page') }}" class="brand-logo" aria-label="VELORA Home">
+          <span class="brand-bag-3d" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="40" height="40">
+              <defs>
+                <linearGradient id="bagFront" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#FF8C70"/>
+                  <stop offset="100%" stop-color="#FF7657"/>
+                </linearGradient>
+                <linearGradient id="bagSide" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#E55C3D"/>
+                  <stop offset="100%" stop-color="#C94528"/>
+                </linearGradient>
+              </defs>
+              <!-- Handle -->
+              <path d="M16 15 C16 8, 32 8, 32 15" fill="none" stroke="#FFC857" stroke-width="3.6" stroke-linecap="round"/>
+              <!-- 3D Side Bevel -->
+              <polygon points="34,14 41,17 39,41 32,44" fill="url(#bagSide)"/>
+              <!-- Front Face -->
+              <polygon points="9,15 34,14 32,44 7,41" fill="url(#bagFront)" rx="4"/>
+              <!-- Golden Ribbon Tag -->
+              <circle cx="29" cy="21" r="4" fill="#FFC857"/>
+              <path d="M15 24 L21 34 L27 24" fill="none" stroke="#FFF9F2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
           <span>VELORA</span>
         </a>
 
@@ -34,22 +57,41 @@
             <a href="{{ url_for('products.home_page') }}" class="nav-link {% if request.endpoint == 'products.home_page' %}is-active{% endif %}">Home</a>
           </li>
           <li>
-            <a href="{{ url_for('products.shop_page') }}" class="nav-link {% if request.endpoint == 'products.shop_page' and not request.args.get('new_arrival') %}is-active{% endif %}">Shop</a>
+            <a href="{{ url_for('products.shop_page') }}" class="nav-link {% if request.endpoint == 'products.shop_page' and not request.args.get('new_arrival') and not request.args.get('flash_sale') %}is-active{% endif %}">Shop</a>
           </li>
           <li class="nav-dropdown">
-            <a href="{{ url_for('products.shop_page') }}" class="nav-link">Categories</a>
-            <div class="nav-dropdown__menu">
-              <a href="{{ url_for('products.shop_page') }}" class="nav-dropdown__item">All Categories</a>
-              {% for cat in nav_categories %}
-              <a href="{{ url_for('products.shop_page', category=cat.name) }}" class="nav-dropdown__item">{{ cat.name }}</a>
+            <a href="{{ url_for('products.shop_page') }}" class="nav-link">Categories &#9662;</a>
+            <div class="mega-menu" aria-label="Category Mega Menu">
+              {% for cat in nav_categories[:3] %}
+              <div>
+                <a href="{{ url_for('products.shop_page', category=cat.name) }}" class="mega-menu__col-title">{{ cat.name }}</a>
+                {% for sub in cat.get_subcategories() %}
+                <a href="{{ url_for('products.shop_page', category=cat.name, subcategory=sub) }}" class="mega-menu__sub">{{ sub }}</a>
+                {% endfor %}
+              </div>
               {% endfor %}
+              <div class="mega-menu__promo">
+                <div>
+                  <span class="pill pill--flash" style="margin-bottom:8px;">More Departments</span>
+                  {% for cat in nav_categories[3:] %}
+                  <a href="{{ url_for('products.shop_page', category=cat.name) }}" class="mega-menu__col-title" style="margin-top:6px;">{{ cat.name }}</a>
+                  {% for sub in cat.get_subcategories() %}
+                  <a href="{{ url_for('products.shop_page', category=cat.name, subcategory=sub) }}" class="mega-menu__sub">{{ sub }}</a>
+                  {% endfor %}
+                  {% endfor %}
+                </div>
+                <a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="btn btn--primary btn--sm" style="margin-top:12px;">Flash Deals</a>
+              </div>
             </div>
           </li>
           <li>
-            <a href="{{ url_for('products.shop_page', new_arrival='true') }}" class="nav-link {% if request.args.get('new_arrival') == 'true' %}is-active{% endif %}">New Arrivals</a>
+            <a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="nav-link {% if request.args.get('flash_sale') == 'true' %}is-active{% endif %}">Flash Deals</a>
           </li>
           <li>
-            <a href="{{ url_for('products.about_page') }}" class="nav-link {% if request.endpoint == 'products.about_page' %}is-active{% endif %}">About</a>
+            <a href="{{ url_for('features.gift_cards_page') }}" class="nav-link {% if request.endpoint == 'features.gift_cards_page' %}is-active{% endif %}">Gift Cards</a>
+          </li>
+          <li>
+            <a href="{{ url_for('features.support_page') }}" class="nav-link {% if request.endpoint == 'features.support_page' %}is-active{% endif %}">Support</a>
           </li>
         </ul>
 
@@ -57,6 +99,28 @@
           <button type="button" class="icon-btn" id="searchToggleBtn" aria-label="Search products">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </button>
+
+          <div class="notif-menu">
+            <button type="button" class="icon-btn" id="notifMenuBtn" aria-label="Notifications">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="badge-count badge-count--gold {% if unread_notifications == 0 %}is-empty{% endif %}" id="notifBadge">{{ unread_notifications }}</span>
+            </button>
+            <div class="account-dropdown" id="notifDropdown" style="width:300px;">
+              <div class="account-dropdown__header" style="display:flex; justify-content:space-between; align-items:center;">
+                <span class="account-dropdown__name">Notifications</span>
+                {% if current_user %}
+                <button type="button" id="markNotifsReadBtn" style="border:none; background:none; color:var(--coral); font-size:0.78rem; font-weight:700; cursor:pointer;">Mark all read</button>
+                {% endif %}
+              </div>
+              <div id="notifListBody" style="max-height:260px; overflow-y:auto; font-size:0.84rem; color:var(--muted);">
+                {% if not current_user %}
+                <p style="margin:8px 0;">Sign in to receive order &amp; reward alerts.</p>
+                {% else %}
+                <p style="margin:8px 0;">Loading alerts...</p>
+                {% endif %}
+              </div>
+            </div>
+          </div>
 
           <button type="button" class="icon-btn" id="wishlistOpenBtn" aria-label="Open wishlist">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
@@ -72,8 +136,13 @@
               <div class="account-dropdown__header">
                 <div class="account-dropdown__name">{{ current_user.name }}</div>
                 <div class="account-dropdown__email">{{ current_user.email }}</div>
+                <div style="margin-top:6px;">
+                  <span class="pill pill--flash">{{ current_user.loyalty_points or 0 }} Loyalty Pts</span>
+                </div>
               </div>
+              <a href="{{ url_for('features.account_page') }}" class="account-dropdown__link">My Account &amp; Addresses</a>
               <a href="{{ url_for('orders.orders_page') }}" class="account-dropdown__link">My Orders</a>
+              <a href="{{ url_for('features.gift_cards_page') }}" class="account-dropdown__link">Gift Cards</a>
               {% if current_user.role == 'admin' %}
               <a href="{{ url_for('admin.dashboard_page') }}" class="account-dropdown__link">Admin Dashboard</a>
               {% endif %}
@@ -81,7 +150,7 @@
               {% else %}
               <div class="account-dropdown__header">
                 <div class="account-dropdown__name">Welcome to VELORA</div>
-                <div class="account-dropdown__email">Sign in for order tracking &amp; saved carts</div>
+                <div class="account-dropdown__email">Sign in for rewards, saved addresses &amp; tracking</div>
               </div>
               <a href="{{ url_for('auth.login_page') }}" class="account-dropdown__link">Sign In</a>
               <a href="{{ url_for('auth.register_page') }}" class="account-dropdown__link">Create Account</a>
@@ -89,7 +158,7 @@
             </div>
           </div>
 
-          <a href="{{ url_for('cart.cart_page') }}" class="icon-btn" aria-label="Shopping cart">
+          <a href="{{ url_for('cart.cart_page') }}" class="icon-btn cart-btn" id="headerCartBtn" aria-label="Shopping cart">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
             <span class="badge-count {% if cart_count == 0 %}is-empty{% endif %}" id="cartBadge">{{ cart_count }}</span>
           </a>
@@ -104,7 +173,13 @@
     <div class="search-drawer" id="searchDrawer">
       <div class="container">
         <form action="{{ url_for('products.shop_page') }}" method="GET" class="search-drawer__form">
-          <input type="search" name="search" class="input search-drawer__input" placeholder="Search headphones, leather totes, lighting, skincare..." aria-label="Search VELORA catalogue">
+          <div class="search-input-wrap">
+            <input type="search" name="search" id="globalSearchInput" class="input" style="padding-right:48px;" placeholder="Search headphones, leather totes, lighting, skincare..." autocomplete="off" aria-label="Search VELORA catalogue">
+            <button type="button" class="voice-btn" id="voiceSearchBtn" title="Voice Search" aria-label="Voice product search">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            </button>
+            <div class="autocomplete-dropdown" id="searchAutocomplete"></div>
+          </div>
           <button type="submit" class="btn btn--primary">Search</button>
         </form>
       </div>
@@ -114,9 +189,13 @@
       <ul class="mobile-nav__list">
         <li><a href="{{ url_for('products.home_page') }}" class="mobile-nav__link">Home</a></li>
         <li><a href="{{ url_for('products.shop_page') }}" class="mobile-nav__link">Shop All</a></li>
-        <li><a href="{{ url_for('products.shop_page', new_arrival='true') }}" class="mobile-nav__link">New Arrivals</a></li>
+        <li><a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="mobile-nav__link">Flash Deals</a></li>
+        <li><a href="{{ url_for('features.gift_cards_page') }}" class="mobile-nav__link">Gift Cards</a></li>
+        <li><a href="{{ url_for('features.compare_page') }}" class="mobile-nav__link">Compare Products</a></li>
+        <li><a href="{{ url_for('features.support_page') }}" class="mobile-nav__link">Support &amp; FAQ</a></li>
         <li><a href="{{ url_for('products.about_page') }}" class="mobile-nav__link">About VELORA</a></li>
         {% if current_user %}
+        <li><a href="{{ url_for('features.account_page') }}" class="mobile-nav__link">My Account</a></li>
         <li><a href="{{ url_for('orders.orders_page') }}" class="mobile-nav__link">My Orders</a></li>
         {% if current_user.role == 'admin' %}
         <li><a href="{{ url_for('admin.dashboard_page') }}" class="mobile-nav__link">Admin Dashboard</a></li>
@@ -148,22 +227,23 @@
         </div>
 
         <div>
-          <div class="footer-heading">Quick Links</div>
+          <div class="footer-heading">Discover</div>
           <ul class="footer-links">
-            <li><a href="{{ url_for('products.home_page') }}">Home</a></li>
             <li><a href="{{ url_for('products.shop_page') }}">Shop Catalogue</a></li>
-            <li><a href="{{ url_for('products.shop_page', new_arrival='true') }}">New Arrivals</a></li>
+            <li><a href="{{ url_for('products.shop_page', flash_sale='true') }}">Flash Sales</a></li>
+            <li><a href="{{ url_for('features.gift_cards_page') }}">Gift Cards</a></li>
+            <li><a href="{{ url_for('features.compare_page') }}">Compare Products</a></li>
             <li><a href="{{ url_for('products.about_page') }}">About Us</a></li>
           </ul>
         </div>
 
         <div>
-          <div class="footer-heading">Customer Support</div>
+          <div class="footer-heading">Customer Care</div>
           <ul class="footer-links">
             <li><a href="{{ url_for('orders.orders_page') }}">Track Your Order</a></li>
+            <li><a href="{{ url_for('features.account_page') }}">Loyalty &amp; Addresses</a></li>
             <li><a href="{{ url_for('cart.cart_page') }}">Shopping Cart</a></li>
-            <li><a href="{{ url_for('auth.login_page') }}">Account Sign In</a></li>
-            <li><a href="{{ url_for('products.about_page') }}">Shipping &amp; Returns</a></li>
+            <li><a href="{{ url_for('features.support_page') }}">Support &amp; FAQ</a></li>
           </ul>
         </div>
 
@@ -180,10 +260,17 @@
 
       <div class="footer-bottom">
         <span>&copy; 2026 VELORA Commerce. All rights reserved.</span>
-        <span>Built with Flask &amp; MySQL</span>
+        <span>Built with Flask &amp; MySQL 8.4</span>
       </div>
     </div>
   </footer>
+
+  <!-- Floating Comparison Bar -->
+  <div class="compare-bar" id="compareBar">
+    <span id="compareBarText" style="font-size:0.86rem; font-weight:600;">0 items selected to compare</span>
+    <a href="{{ url_for('features.compare_page') }}" class="btn btn--accent btn--sm" id="compareGoBtn">Compare Now</a>
+    <button type="button" class="btn btn--ghost btn--sm" id="compareClearBtn" style="color:#FFF9F2;">Clear</button>
+  </div>
 
   <!-- Wishlist Slide-Over Drawer -->
   <div class="drawer-backdrop" id="wishlistDrawer" aria-hidden="true">
@@ -196,7 +283,6 @@
     </div>
   </div>
 
-  <!-- Toast Stack -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="{{ url_for('static', filename='js/main.js') }}"></script>

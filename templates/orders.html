@@ -4,8 +4,8 @@
 {% block content %}
 <section class="page-hero">
   <div class="container">
-    <h1 class="page-hero__title">My Orders</h1>
-    <p class="page-hero__subtitle">Track real-time fulfillment status and review past purchases.</p>
+    <h1 class="page-hero__title">My Orders &amp; Tracking</h1>
+    <p class="page-hero__subtitle">Track fulfillment timelines, download PDF invoices, cancel eligible orders, or request returns.</p>
   </div>
 </section>
 
@@ -29,12 +29,38 @@
   <div class="modal-dialog">
     <div class="modal-header">
       <div>
-        <span class="section__eyebrow" style="margin-bottom:2px;">Order Summary</span>
+        <span class="section__eyebrow" style="margin-bottom:2px;">Order Timeline &amp; Details</span>
         <h3 id="modalOrderNumber" style="font-size:1.3rem;">Order Details</h3>
       </div>
       <button type="button" class="icon-btn" id="closeOrderModalBtn" aria-label="Close modal">&times;</button>
     </div>
     <div id="modalOrderBody"></div>
+  </div>
+</div>
+
+<!-- Return / Refund Modal -->
+<div class="modal-backdrop" id="returnRequestModal" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:480px;">
+    <div class="modal-header">
+      <h3 style="font-size:1.2rem;">Request Return or Refund</h3>
+      <button type="button" class="icon-btn" id="closeReturnModalBtn">&times;</button>
+    </div>
+    <form id="returnRequestForm" novalidate>
+      <input type="hidden" id="returnOrderId">
+      <div class="form-group">
+        <label class="form-label" for="returnType">Request Type</label>
+        <select id="returnType" class="select">
+          <option value="Return">Return &amp; Replacement / Refund</option>
+          <option value="Refund">Refund Only</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="returnReason">Reason</label>
+        <textarea id="returnReason" class="textarea" rows="3" placeholder="Tell us why you would like to return or refund this order..." required></textarea>
+      </div>
+      <div class="form-error" id="returnFormError" style="margin-bottom:10px;"></div>
+      <button type="submit" class="btn btn--primary btn--full">Submit Request</button>
+    </form>
   </div>
 </div>
 {% endblock %}
@@ -48,19 +74,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   const modal = document.getElementById("orderDetailModal");
   const modalBody = document.getElementById("modalOrderBody");
   const modalTitle = document.getElementById("modalOrderNumber");
+  const returnModal = document.getElementById("returnRequestModal");
 
-  document.getElementById("closeOrderModalBtn").addEventListener("click", () => {
-    modal.classList.remove("is-open");
-  });
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.classList.remove("is-open");
-  });
+  document.getElementById("closeOrderModalBtn").addEventListener("click", () => modal.classList.remove("is-open"));
+  document.getElementById("closeReturnModalBtn").addEventListener("click", () => returnModal.classList.remove("is-open"));
 
   function formatDate(iso) {
     if (!iso) return "";
-    return new Date(iso).toLocaleDateString("en-US", {
-      year: "numeric", month: "short", day: "numeric"
-    });
+    return new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
   }
 
   function renderOrderModal(order) {
@@ -76,8 +97,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         <div class="order-timeline">
           ${steps.map((step, idx) => `
             <div style="text-align:center;">
-              <div style="height:6px; border-radius:99px; background:${idx <= activeIndex ? "var(--accent)" : "var(--border)"}; margin-bottom:6px;"></div>
-              <div style="font-size:0.72rem; font-weight:${idx <= activeIndex ? "700" : "500"}; color:${idx <= activeIndex ? "var(--navy)" : "var(--muted)"};">${step}</div>
+              <div style="height:6px; border-radius:99px; background:${idx <= activeIndex ? "var(--coral)" : "var(--border)"}; margin-bottom:6px;"></div>
+              <div style="font-size:0.72rem; font-weight:${idx <= activeIndex ? "700" : "500"}; color:${idx <= activeIndex ? "var(--charcoal)" : "var(--muted)"};">${step}</div>
             </div>
           `).join("")}
         </div>`;
@@ -88,6 +109,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       <div style="background:var(--surface-subtle); padding:14px; border-radius:var(--radius-sm); margin-bottom:18px; font-size:0.88rem;">
         <div><strong>Recipient:</strong> ${window.VeloraUI.escapeHtml(order.customer_name)} (${window.VeloraUI.escapeHtml(order.customer_phone)})</div>
         <div style="margin-top:4px;"><strong>Delivery Address:</strong> ${window.VeloraUI.escapeHtml(order.shipping_address)}</div>
+        <div style="margin-top:4px;"><strong>Scheduled Window:</strong> ${window.VeloraUI.escapeHtml(order.delivery_date || "Standard")} &middot; ${window.VeloraUI.escapeHtml(order.delivery_slot || "")}</div>
         <div style="margin-top:4px;"><strong>Placed On:</strong> ${formatDate(order.created_at)}</div>
       </div>
       <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
@@ -96,8 +118,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             <div style="display:flex; align-items:center; gap:12px;">
               <img src="${window.VeloraUI.escapeHtml(item.product_image)}" alt="" style="width:48px; height:48px; border-radius:8px; object-fit:cover;">
               <div>
-                <div style="font-weight:600; font-size:0.92rem; color:var(--navy);">${window.VeloraUI.escapeHtml(item.product_name)}</div>
-                <div style="font-size:0.82rem; color:var(--muted);">Qty ${item.quantity} &times; $${item.price.toFixed(2)}</div>
+                <div style="font-weight:600; font-size:0.92rem;">${window.VeloraUI.escapeHtml(item.product_name)}</div>
+                <div style="font-size:0.8rem; color:var(--muted);">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; Qty ${item.quantity} &times; $${item.price.toFixed(2)}</div>
               </div>
             </div>
             <strong>$${item.line_total.toFixed(2)}</strong>
@@ -106,12 +128,18 @@ document.addEventListener("DOMContentLoaded", async () => {
       </div>
       <div class="summary-row"><span>Subtotal</span><span>$${order.subtotal_amount.toFixed(2)}</span></div>
       <div class="summary-row"><span>Shipping</span><span>${order.shipping_cost === 0 ? "Free" : "$" + order.shipping_cost.toFixed(2)}</span></div>
+      ${order.discount_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Coupon</span><span>-$${order.discount_amount.toFixed(2)}</span></div>` : ""}
+      ${order.loyalty_discount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Loyalty Points</span><span>-$${order.loyalty_discount.toFixed(2)}</span></div>` : ""}
+      ${order.gift_card_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Gift Card</span><span>-$${order.gift_card_amount.toFixed(2)}</span></div>` : ""}
       <div class="summary-row summary-row--total"><span>Total Paid</span><span>$${order.total_amount.toFixed(2)}</span></div>
+      <div style="margin-top:16px; display:flex; gap:10px; justify-content:flex-end;">
+        <a href="/api/orders/${order.id}/invoice" class="btn btn--dark btn--sm">Download PDF Invoice</a>
+      </div>
     `;
     modal.classList.add("is-open");
   }
 
-  try {
+  async function loadOrders() {
     const res = await fetch("/api/orders");
     const data = await res.json();
     loadingEl.style.display = "none";
@@ -119,20 +147,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     if (orders.length === 0) {
       emptyEl.style.display = "block";
+      listEl.style.display = "none";
       return;
     }
 
+    emptyEl.style.display = "none";
     listEl.style.display = "flex";
     listEl.innerHTML = orders.map(order => `
       <article class="order-card">
         <div class="order-card__header">
           <div>
-            <div style="font-family:Manrope,sans-serif; font-weight:800; font-size:1.05rem; color:var(--navy);">${window.VeloraUI.escapeHtml(order.order_number)}</div>
-            <div style="font-size:0.82rem; color:var(--muted);">Placed ${formatDate(order.created_at)} &middot; ${order.item_count} item(s)</div>
+            <div style="font-family:Manrope,sans-serif; font-weight:800; font-size:1.05rem;">${window.VeloraUI.escapeHtml(order.order_number)}</div>
+            <div style="font-size:0.82rem; color:var(--muted);">Placed ${formatDate(order.created_at)} &middot; ${order.item_count} item(s) &middot; +${order.loyalty_points_earned || 0} pts</div>
           </div>
           <div style="display:flex; align-items:center; gap:14px;">
             <span class="status-badge status-badge--${order.status}">${order.status}</span>
-            <strong style="font-family:Manrope,sans-serif; font-size:1.1rem; color:var(--navy);">$${order.total_amount.toFixed(2)}</strong>
+            <strong style="font-family:Manrope,sans-serif; font-size:1.1rem;">$${order.total_amount.toFixed(2)}</strong>
           </div>
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px;">
@@ -143,29 +173,83 @@ document.addEventListener("DOMContentLoaded", async () => {
                 <span>${window.VeloraUI.escapeHtml(item.product_name)} &times;${item.quantity}</span>
               </div>
             `).join("")}
-            ${order.items.length > 3 ? `<span style="font-size:0.82rem; color:var(--muted);">+${order.items.length - 3} more</span>` : ""}
           </div>
-          <button type="button" class="btn btn--outline btn--sm js-view-order" data-order-id="${order.id}">View Details</button>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <a href="/api/orders/${order.id}/invoice" class="btn btn--outline btn--sm">PDF Invoice</a>
+            <button type="button" class="btn btn--outline btn--sm js-view-order" data-order-id="${order.id}">Track Timeline</button>
+            ${(order.status === "Pending" || order.status === "Confirmed") ? `<button type="button" class="btn btn--danger btn--sm js-cancel-order" data-order-id="${order.id}">Cancel Order</button>` : ""}
+            ${(order.status === "Delivered" && (!order.return_requests || order.return_requests.length === 0)) ? `<button type="button" class="btn btn--accent btn--sm js-request-return" data-order-id="${order.id}">Return / Refund</button>` : ""}
+          </div>
         </div>
+        ${order.return_requests && order.return_requests.length ? `
+          <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:0.84rem;">
+            <strong>Return/Refund Status:</strong>
+            <span class="status-badge status-badge--${order.return_requests[0].status}">${order.return_requests[0].status}</span>
+            <span style="color:var(--muted); margin-left:6px;">${window.VeloraUI.escapeHtml(order.return_requests[0].reason)}</span>
+          </div>` : ""}
       </article>
     `).join("");
-
-    listEl.querySelectorAll(".js-view-order").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const orderId = btn.dataset.orderId;
-        const detailRes = await fetch(`/api/orders/${orderId}`);
-        const detailData = await detailRes.json();
-        if (detailRes.ok) {
-          renderOrderModal(detailData.order);
-        } else {
-          window.VeloraUI.toast(detailData.error || "Unable to load order.", "error");
-        }
-      });
-    });
-  } catch (err) {
-    loadingEl.style.display = "none";
-    window.VeloraUI.toast("Could not load orders.", "error");
   }
+
+  listEl.addEventListener("click", async (e) => {
+    const viewBtn = e.target.closest(".js-view-order");
+    if (viewBtn) {
+      const detailRes = await fetch(`/api/orders/${viewBtn.dataset.orderId}`);
+      const detailData = await detailRes.json();
+      if (detailRes.ok) renderOrderModal(detailData.order);
+      return;
+    }
+
+    const cancelBtn = e.target.closest(".js-cancel-order");
+    if (cancelBtn) {
+      if (!confirm("Cancel this order and restore product stock?")) return;
+      const res = await fetch(`/api/orders/${cancelBtn.dataset.orderId}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Customer cancelled via My Orders" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        window.VeloraUI.toast("Order cancelled.", "success");
+        loadOrders();
+      } else {
+        window.VeloraUI.toast(data.error || "Unable to cancel order.", "error");
+      }
+      return;
+    }
+
+    const retBtn = e.target.closest(".js-request-return");
+    if (retBtn) {
+      document.getElementById("returnOrderId").value = retBtn.dataset.orderId;
+      document.getElementById("returnFormError").textContent = "";
+      returnModal.classList.add("is-open");
+    }
+  });
+
+  document.getElementById("returnRequestForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("returnFormError");
+    errEl.textContent = "";
+    const res = await fetch("/api/returns", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        order_id: Number(document.getElementById("returnOrderId").value),
+        request_type: document.getElementById("returnType").value,
+        reason: document.getElementById("returnReason").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Could not submit request.";
+      return;
+    }
+    returnModal.classList.remove("is-open");
+    window.VeloraUI.toast("Return/refund request submitted.", "success");
+    loadOrders();
+  });
+
+  loadOrders();
 });
 </script>
 {% endblock %}

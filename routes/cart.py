@@ -33,13 +33,34 @@ def api_add_to_cart():
     except (TypeError, ValueError):
         return jsonify({"error": "Valid product_id and quantity are required."}), 400
 
+    variant = (data.get("variant") or "").strip() or None
     user = get_current_user()
     try:
-        summary = add_to_cart(user.id if user else None, product_id, quantity)
+        summary = add_to_cart(user.id if user else None, product_id, quantity, variant=variant)
     except CartError as err:
         return jsonify({"error": err.message}), err.status_code
 
     return jsonify({"message": "Added to shopping cart.", **summary}), 200
+
+
+@cart_bp.route("/api/cart/bundle", methods=["POST"])
+def api_add_bundle_to_cart():
+    data = request.get_json(silent=True) or {}
+    product_ids = data.get("product_ids") or []
+    if not isinstance(product_ids, list) or not product_ids:
+        return jsonify({"error": "Provide a list of product_ids."}), 400
+
+    user = get_current_user()
+    summary = None
+    try:
+        for pid in product_ids:
+            summary = add_to_cart(user.id if user else None, int(pid), 1)
+    except (CartError, TypeError, ValueError) as err:
+        msg = err.message if isinstance(err, CartError) else "Invalid product bundle."
+        code = err.status_code if isinstance(err, CartError) else 400
+        return jsonify({"error": msg}), code
+
+    return jsonify({"message": "Bundle added to cart.", **summary}), 200
 
 
 @cart_bp.route("/api/cart/<int:product_id>", methods=["PUT"])

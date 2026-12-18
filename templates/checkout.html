@@ -5,7 +5,7 @@
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Checkout</h1>
-    <p class="page-hero__subtitle">Complete your delivery information to place your order.</p>
+    <p class="page-hero__subtitle">Choose your delivery slot, apply rewards, and place your order.</p>
   </div>
 </section>
 
@@ -23,6 +23,31 @@
 
   <div id="checkoutLayout" class="checkout-layout" style="display:none;">
     <form id="checkoutForm" class="card-panel" novalidate>
+      {% if saved_addresses %}
+      <div style="margin-bottom:24px; padding-bottom:18px; border-bottom:1px solid var(--border);">
+        <div class="form-label" style="margin-bottom:10px;">Saved Delivery Addresses (Click to fill)</div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
+          {% for addr in saved_addresses %}
+          <button
+            type="button"
+            class="btn btn--outline btn--sm js-use-saved-addr"
+            style="justify-content:flex-start; text-align:left; white-space:normal; height:auto; padding:10px 12px;"
+            data-name="{{ addr.full_name }}"
+            data-phone="{{ addr.phone }}"
+            data-street="{{ addr.street_address }}"
+            data-city="{{ addr.city }}"
+            data-postal="{{ addr.postal_code }}"
+          >
+            <div>
+              <strong style="display:block; color:var(--coral);">{{ addr.label }}{% if addr.is_default %} (Default){% endif %}</strong>
+              <span style="font-size:0.8rem; color:var(--muted);">{{ addr.street_address }}, {{ addr.city }} - {{ addr.postal_code }}</span>
+            </div>
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
       <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:18px;">Delivery Information</h2>
 
       <div class="form-group">
@@ -37,7 +62,7 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="chkPhone">Phone Number</label>
-          <input type="tel" id="chkPhone" class="input" placeholder="+1 555 234 5678" required>
+          <input type="tel" id="chkPhone" class="input" value="{{ current_user.phone if current_user and current_user.phone else '' }}" placeholder="+1 555 234 5678" required>
         </div>
       </div>
 
@@ -52,14 +77,44 @@
           <input type="text" id="chkCity" class="input" placeholder="New York" required>
         </div>
         <div class="form-group">
-          <label class="form-label" for="chkPostal">Postal Code</label>
+          <label class="form-label" for="chkPostal">PIN / Postal Code</label>
           <input type="text" id="chkPostal" class="input" placeholder="10013" required>
         </div>
       </div>
 
-      <div style="background:var(--surface-subtle); border:1px solid var(--border); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:18px; font-size:0.86rem; color:var(--muted);">
-        <strong style="color:var(--navy); display:block; margin-bottom:4px;">Demo Checkout Mode</strong>
-        No real payment or card information is collected. Placing an order validates live stock and creates a real database order record.
+      <!-- Delivery Date & Time Slot -->
+      <h3 style="font-size:1.05rem; font-weight:800; margin:18px 0 12px;">Preferred Delivery Window</h3>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="chkDeliveryDate">Delivery Date</label>
+          <select id="chkDeliveryDate" class="select">
+            {% for d in delivery_dates %}
+            <option value="{{ d }}">{{ d }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="chkDeliverySlot">Time Slot</label>
+          <select id="chkDeliverySlot" class="select">
+            <option value="Morning (9 AM - 12 PM)">Morning (9 AM - 12 PM)</option>
+            <option value="Afternoon (12 PM - 4 PM)" selected>Afternoon (12 PM - 4 PM)</option>
+            <option value="Evening (5 PM - 8 PM)">Evening (5 PM - 8 PM)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Demo Payment Selector -->
+      <h3 style="font-size:1.05rem; font-weight:800; margin:14px 0 10px;">Demo Payment Method</h3>
+      <div class="form-group">
+        <select id="chkPaymentMethod" class="select">
+          <option value="Demo Card">Demo Credit / Debit Card (No real charge)</option>
+          <option value="Demo UPI">Demo Instant UPI</option>
+          <option value="Demo Cash on Delivery">Cash on Delivery (Demo)</option>
+        </select>
+      </div>
+
+      <div style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:13px 15px; margin-bottom:18px; font-size:0.85rem; color:var(--charcoal);">
+        <strong>Safe Demo Checkout Mode:</strong> No real card details or payment processing are used. Orders persist directly in MySQL `velora_db`.
       </div>
 
       <div class="form-error" id="checkoutError" style="margin-bottom:14px;"></div>
@@ -71,6 +126,34 @@
       <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:16px;">Order Summary</h2>
       <div id="checkoutItemsList" style="display:flex; flex-direction:column; gap:14px; margin-bottom:18px;"></div>
 
+      <!-- Coupon & Gift Card & Loyalty -->
+      <div style="display:grid; gap:12px; padding-block:14px; border-top:1px solid var(--border); border-bottom:1px solid var(--border); margin-bottom:14px;">
+        <div>
+          <label class="form-label" for="chkCouponCode">Promo Coupon</label>
+          <div style="display:flex; gap:8px; margin-top:4px;">
+            <input type="text" id="chkCouponCode" class="input" placeholder="VELORA10 / WELCOME20" style="padding:8px 10px; text-transform:uppercase;">
+            <button type="button" id="chkApplyCouponBtn" class="btn btn--dark btn--sm">Apply</button>
+          </div>
+          <div id="chkCouponStatus" style="font-size:0.8rem; margin-top:4px;"></div>
+        </div>
+
+        <div>
+          <label class="form-label" for="chkGiftCardCode">Gift Card Code</label>
+          <div style="display:flex; gap:8px; margin-top:4px;">
+            <input type="text" id="chkGiftCardCode" class="input" placeholder="e.g. VLR-GIFT-50" style="padding:8px 10px; text-transform:uppercase;">
+            <button type="button" id="chkApplyGiftBtn" class="btn btn--outline btn--sm">Check</button>
+          </div>
+          <div id="chkGiftStatus" style="font-size:0.8rem; margin-top:4px;"></div>
+        </div>
+
+        {% if current_user and (current_user.loyalty_points or 0) >= 100 %}
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.86rem; cursor:pointer; background:var(--gold-soft); padding:10px 12px; border-radius:8px;">
+          <input type="checkbox" id="chkUseLoyalty">
+          <span>Redeem Loyalty Points (<strong>{{ current_user.loyalty_points }} pts</strong> available; 100 pts = $5 off)</span>
+        </label>
+        {% endif %}
+      </div>
+
       <div class="summary-row">
         <span>Subtotal</span>
         <strong id="chkSubtotal">$0.00</strong>
@@ -79,25 +162,23 @@
         <span>Shipping</span>
         <strong id="chkShipping">$0.00</strong>
       </div>
+      <div class="summary-row" id="chkCouponRow" style="display:none; color:var(--success);">
+        <span>Coupon Discount</span>
+        <strong id="chkCouponDisc">-$0.00</strong>
+      </div>
+      <div class="summary-row" id="chkLoyaltyRow" style="display:none; color:var(--success);">
+        <span>Loyalty Savings</span>
+        <strong id="chkLoyaltyDisc">-$0.00</strong>
+      </div>
+      <div class="summary-row" id="chkGiftRow" style="display:none; color:var(--success);">
+        <span>Gift Card Credit</span>
+        <strong id="chkGiftDisc">-$0.00</strong>
+      </div>
       <div class="summary-row summary-row--total">
         <span>Final Amount</span>
         <span id="chkTotal">$0.00</span>
       </div>
     </aside>
-  </div>
-
-  <div id="orderConfirmationPanel" class="card-panel" style="display:none; max-width:680px; margin:48px auto; text-align:center; padding:44px 32px;">
-    <div style="width:58px; height:58px; border-radius:50%; background:var(--success-soft); color:var(--success); display:grid; place-items:center; margin:0 auto 18px; font-size:1.6rem; font-weight:800;">&#10003;</div>
-    <span class="section__eyebrow" style="color:var(--success);">Order Confirmed</span>
-    <h2 style="font-size:1.75rem; font-weight:800; margin-bottom:8px;">Thank you for your order!</h2>
-    <p style="color:var(--muted); margin:0 0 22px;">
-      Order Reference: <strong id="confirmedOrderNumber" style="color:var(--navy);"></strong>
-    </p>
-    <div id="confirmedOrderMeta" style="background:var(--surface-subtle); border-radius:var(--radius-sm); padding:16px; margin-bottom:24px; text-align:left; font-size:0.9rem;"></div>
-    <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:12px;">
-      <a href="{{ url_for('orders.orders_page') }}" class="btn btn--primary btn--lg">Track My Order</a>
-      <a href="{{ url_for('products.shop_page') }}" class="btn btn--outline btn--lg">Continue Shopping</a>
-    </div>
   </div>
 </section>
 {% endblock %}

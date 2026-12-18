@@ -1,0 +1,28 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Returns &amp; Refunds — VELORA Admin{% endblock %}
+{% block page_heading %}Return &amp; Refund Management{% endblock %}
+
+{% block admin_content %}
+<div class="table-card">
+  <div class="table-card__header">
+    <h2 style="font-size:1.08rem; font-weight:700;">Customer Return &amp; Refund Requests</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Order ID</th>
+          <th>Type</th>
+          <th>Reason</th>
+          <th>Date</th>
+          <th>Status</th>
+          <th>Update Status</th>
+        </tr>
+      </thead>
+      <tbody id="adminReturnsBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading return requests...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -5,7 +5,7 @@
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Shopping Cart</h1>
-    <p class="page-hero__subtitle">Review your selected items before proceeding to checkout.</p>
+    <p class="page-hero__subtitle">Review your items, test promo coupons, and proceed to checkout.</p>
   </div>
 </section>
 
@@ -29,16 +29,29 @@
 
       <div class="shipping-progress" id="shippingProgressBox"></div>
 
+      <div style="margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border);">
+        <label class="form-label" for="cartCouponInput">Promo Coupon</label>
+        <div style="display:flex; gap:8px; margin-top:6px;">
+          <input type="text" id="cartCouponInput" class="input" placeholder="e.g. VELORA10" style="padding:9px 12px; text-transform:uppercase;">
+          <button type="button" id="applyCartCouponBtn" class="btn btn--dark btn--sm">Apply</button>
+        </div>
+        <div id="cartCouponMessage" style="font-size:0.82rem; margin-top:6px;"></div>
+      </div>
+
       <div class="summary-row">
         <span>Subtotal</span>
         <strong id="cartSubtotal">$0.00</strong>
+      </div>
+      <div class="summary-row" id="cartDiscountRow" style="display:none; color:var(--success);">
+        <span>Promo Discount</span>
+        <strong id="cartDiscount">-$0.00</strong>
       </div>
       <div class="summary-row">
         <span>Shipping</span>
         <strong id="cartShipping">$0.00</strong>
       </div>
       <div class="summary-row summary-row--total">
-        <span>Total</span>
+        <span>Estimated Total</span>
         <span id="cartTotal">$0.00</span>
       </div>
 

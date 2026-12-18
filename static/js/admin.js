@@ -44,7 +44,56 @@
     document.getElementById("kpiOrders").textContent = s.total_orders;
     document.getElementById("kpiRevenue").textContent = `$${s.total_revenue.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     document.getElementById("kpiLowStock").textContent = `${s.low_stock_count} item(s) low on stock`;
-    document.getElementById("kpiPendingOrders").textContent = `${s.pending_orders_count} active order(s) in queue`;
+    document.getElementById("kpiPendingOrders").textContent = `${s.pending_orders_count} active order(s)`;
+    const salesWin = document.getElementById("kpiSalesWindow");
+    if (salesWin) {
+      salesWin.textContent = `Today $${s.daily_sales.toFixed(0)} · 7d $${s.weekly_sales.toFixed(0)} · 30d $${s.monthly_sales.toFixed(0)}`;
+    }
+    const salesLine = document.getElementById("salesSummaryLine");
+    if (salesLine) {
+      salesLine.textContent = `Daily: $${s.daily_sales.toFixed(2)} · Weekly: $${s.weekly_sales.toFixed(2)} · Monthly: $${s.monthly_sales.toFixed(2)}`;
+    }
+    const retBadge = document.getElementById("pendingReturnsBadge");
+    if (retBadge) {
+      retBadge.textContent = `${s.pending_returns_count} pending return(s)`;
+    }
+
+    // 7-Day Revenue Chart
+    const chartEl = document.getElementById("revenueChartBars");
+    if (chartEl && data.daily_series) {
+      const maxVal = Math.max(10, ...data.daily_series.map((d) => d.revenue));
+      chartEl.innerHTML = data.daily_series
+        .map((d) => {
+          const hPct = Math.max(6, Math.round((d.revenue / maxVal) * 100));
+          return `
+          <div class="chart-bar-col" title="${d.label}: $${d.revenue.toFixed(2)}">
+            <div style="font-size:0.72rem; font-weight:700; color:var(--muted);">$${d.revenue.toFixed(0)}</div>
+            <div class="chart-bar-fill" style="height:${hPct}%;"></div>
+            <div style="font-size:0.72rem; color:var(--muted);">${window.VeloraUI.escapeHtml(d.label)}</div>
+          </div>`;
+        })
+        .join("");
+    }
+
+    // Top-Selling Products
+    const topBody = document.getElementById("topSellingBody");
+    if (topBody) {
+      if (!data.top_selling || !data.top_selling.length) {
+        topBody.innerHTML = `<tr><td colspan="3" style="color:var(--muted);">No sales recorded yet.</td></tr>`;
+      } else {
+        topBody.innerHTML = data.top_selling
+          .map(
+            (t) => `
+          <tr>
+            <td><strong>${window.VeloraUI.escapeHtml(t.name)}</strong></td>
+            <td>${t.units_sold}</td>
+            <td><strong>$${t.revenue.toFixed(2)}</strong></td>
+          </tr>
+        `
+          )
+          .join("");
+      }
+    }
 
     const recentBody = document.getElementById("recentOrdersBody");
     if (!data.recent_orders.length) {
@@ -146,7 +195,7 @@
             <div class="table-product-cell">
               <img src="${window.VeloraUI.escapeHtml(p.image)}" alt="" class="table-product-thumb">
               <div>
-                <div style="font-weight:700; color:var(--navy);">${window.VeloraUI.escapeHtml(p.name)}</div>
+                <div style="font-weight:700;">${window.VeloraUI.escapeHtml(p.name)}</div>
                 <div style="font-size:0.78rem; color:var(--muted);">ID #${p.id}</div>
               </div>
             </div>
@@ -154,12 +203,10 @@
           <td>${window.VeloraUI.escapeHtml(p.category)}</td>
           <td>
             <strong>$${p.price.toFixed(2)}</strong>
-            ${p.original_price ? `<div style="font-size:0.76rem; color:var(--muted); text-decoration:line-through;">$${p.original_price.toFixed(2)}</div>` : ""}
+            ${p.is_flash_sale ? `<div class="pill pill--flash" style="margin-top:4px;">Flash</div>` : ""}
           </td>
           <td>
-            <div style="display:flex; align-items:center; gap:6px;">
-              <input type="number" min="0" value="${p.stock}" class="input js-inline-stock" data-id="${p.id}" style="width:74px; padding:6px 8px;">
-            </div>
+            <input type="number" min="0" value="${p.stock}" class="input js-inline-stock" data-id="${p.id}" style="width:74px; padding:6px 8px;">
           </td>
           <td>
             ${p.is_featured ? `<span class="pill pill--new">Featured</span>` : ""}
@@ -184,14 +231,18 @@
         document.getElementById("prodId").value = product.id;
         document.getElementById("prodName").value = product.name;
         document.getElementById("prodCategory").value = product.category;
+        document.getElementById("prodSubcategory").value = product.subcategory || "";
         document.getElementById("prodStock").value = product.stock;
-        document.getElementById("prodPrice").value = product.price;
+        document.getElementById("prodPrice").value = product.base_price ?? product.price;
         document.getElementById("prodOriginalPrice").value = product.original_price ?? "";
+        document.getElementById("prodFlashPrice").value = product.flash_sale_price ?? "";
         document.getElementById("prodDescription").value = product.description;
         document.getElementById("prodImage").value = product.image;
+        document.getElementById("prodGallery").value = (product.gallery_images || []).join(", ");
         document.getElementById("prodFeatured").checked = product.is_featured;
         document.getElementById("prodNewArrival").checked = product.is_new_arrival;
         document.getElementById("prodBestSeller").checked = product.is_best_seller;
+        document.getElementById("prodFlashSale").checked = product.is_flash_sale;
       } else {
         document.getElementById("productModalTitle").textContent = "Add New Product";
         document.getElementById("productForm").reset();
@@ -205,11 +256,9 @@
     document.getElementById("openAddProductBtn").addEventListener("click", () => openProductModal(null));
     document.getElementById("closeProductModalBtn").addEventListener("click", () => productModal.classList.remove("is-open"));
     document.getElementById("cancelProductModalBtn").addEventListener("click", () => productModal.classList.remove("is-open"));
-
     document.getElementById("openCategoriesModalBtn").addEventListener("click", () => categoriesModal.classList.add("is-open"));
     document.getElementById("closeCategoriesModalBtn").addEventListener("click", () => categoriesModal.classList.remove("is-open"));
 
-    // Upload image file
     document.getElementById("prodImageFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -225,24 +274,31 @@
       }
     });
 
-    // Save Product (Add or Update)
     document.getElementById("productForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const errEl = document.getElementById("productFormError");
       errEl.textContent = "";
 
       const id = document.getElementById("prodId").value;
+      const flashActive = document.getElementById("prodFlashSale").checked;
+      const flashEnds = flashActive ? new Date(Date.now() + 36 * 3600 * 1000).toISOString() : null;
+
       const payload = {
         name: document.getElementById("prodName").value.trim(),
         category: document.getElementById("prodCategory").value,
+        subcategory: document.getElementById("prodSubcategory").value.trim(),
         stock: Number(document.getElementById("prodStock").value),
         price: document.getElementById("prodPrice").value,
         original_price: document.getElementById("prodOriginalPrice").value || null,
+        flash_sale_price: document.getElementById("prodFlashPrice").value || null,
+        flash_sale_ends_at: flashEnds,
         description: document.getElementById("prodDescription").value.trim(),
         image: document.getElementById("prodImage").value.trim(),
+        gallery_images: document.getElementById("prodGallery").value.trim(),
         is_featured: document.getElementById("prodFeatured").checked,
         is_new_arrival: document.getElementById("prodNewArrival").checked,
         is_best_seller: document.getElementById("prodBestSeller").checked,
+        is_flash_sale: flashActive,
       };
 
       const url = id ? `/api/products/${id}` : "/api/products";
@@ -265,7 +321,6 @@
       await loadProducts();
     });
 
-    // Add Category
     document.getElementById("addCategoryForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const input = document.getElementById("newCategoryName");
@@ -433,13 +488,14 @@
           <div><strong>Customer:</strong> ${window.VeloraUI.escapeHtml(o.customer_name)} (${window.VeloraUI.escapeHtml(o.customer_email)})</div>
           <div style="margin-top:4px;"><strong>Phone:</strong> ${window.VeloraUI.escapeHtml(o.customer_phone)}</div>
           <div style="margin-top:4px;"><strong>Shipping:</strong> ${window.VeloraUI.escapeHtml(o.shipping_address)}</div>
+          <div style="margin-top:4px;"><strong>Delivery Window:</strong> ${window.VeloraUI.escapeHtml(o.delivery_date)} &middot; ${window.VeloraUI.escapeHtml(o.delivery_slot)}</div>
         </div>
         <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
           ${o.items
             .map(
               (item) => `
             <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:8px;">
-              <span>${window.VeloraUI.escapeHtml(item.product_name)} &times; ${item.quantity}</span>
+              <span>${window.VeloraUI.escapeHtml(item.product_name)} (${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")}) &times; ${item.quantity}</span>
               <strong>$${item.line_total.toFixed(2)}</strong>
             </div>
           `
@@ -454,6 +510,189 @@
     searchInput.addEventListener("input", loadOrders);
     statusFilter.addEventListener("change", loadOrders);
     loadOrders();
+  }
+
+  async function initAdminCoupons() {
+    const tbody = document.getElementById("adminCouponsBody");
+    if (!tbody) return;
+
+    async function loadCoupons() {
+      const res = await fetch("/api/admin/coupons");
+      const data = await res.json();
+      const coupons = data.coupons || [];
+      if (!coupons.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">No coupons created yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = coupons
+        .map(
+          (c) => `
+        <tr>
+          <td><strong>${window.VeloraUI.escapeHtml(c.code)}</strong></td>
+          <td>${c.discount_type === "percent" ? c.discount_value + "%" : "$" + c.discount_value.toFixed(2)}</td>
+          <td>$${c.min_order_amount.toFixed(2)}</td>
+          <td>${c.usage_count}</td>
+          <td><span class="pill ${c.is_active ? "pill--success" : "pill--oos"}">${c.is_active ? "Active" : "Paused"}</span></td>
+          <td>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn--outline btn--sm js-toggle-coupon" data-id="${c.id}">${c.is_active ? "Pause" : "Activate"}</button>
+              <button type="button" class="btn btn--danger btn--sm js-delete-coupon" data-id="${c.id}">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `
+        )
+        .join("");
+    }
+
+    document.getElementById("createCouponForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("cpError");
+      errEl.textContent = "";
+      const res = await fetch("/api/admin/coupons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: document.getElementById("cpCode").value.trim(),
+          discount_type: document.getElementById("cpType").value,
+          discount_value: document.getElementById("cpValue").value,
+          min_order_amount: document.getElementById("cpMinOrder").value,
+          max_discount: document.getElementById("cpMaxDisc").value || null,
+          description: document.getElementById("cpDesc").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Could not create coupon.";
+        return;
+      }
+      e.target.reset();
+      window.VeloraUI.toast("Coupon created.", "success");
+      loadCoupons();
+    });
+
+    tbody.addEventListener("click", async (e) => {
+      const tog = e.target.closest(".js-toggle-coupon");
+      if (tog) {
+        await fetch(`/api/admin/coupons/${tog.dataset.id}/toggle`, { method: "PUT" });
+        loadCoupons();
+        return;
+      }
+      const del = e.target.closest(".js-delete-coupon");
+      if (del) {
+        const ok = await confirmAction("Delete Coupon", "Remove this promotional coupon?");
+        if (!ok) return;
+        await fetch(`/api/admin/coupons/${del.dataset.id}`, { method: "DELETE" });
+        loadCoupons();
+      }
+    });
+
+    loadCoupons();
+  }
+
+  async function initAdminReviews() {
+    const tbody = document.getElementById("adminReviewsBody");
+    if (!tbody) return;
+
+    async function loadReviews() {
+      const res = await fetch("/api/admin/reviews");
+      const data = await res.json();
+      const reviews = data.reviews || [];
+      if (!reviews.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">No reviews submitted yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = reviews
+        .map(
+          (r) => `
+        <tr>
+          <td><strong>${window.VeloraUI.escapeHtml(r.product_name)}</strong></td>
+          <td>${window.VeloraUI.escapeHtml(r.reviewer_name)}</td>
+          <td>${r.rating} / 5</td>
+          <td>
+            <div style="font-weight:700;">${window.VeloraUI.escapeHtml(r.title)}</div>
+            <div style="font-size:0.8rem; color:var(--muted);">${window.VeloraUI.escapeHtml(r.comment)}</div>
+          </td>
+          <td><span class="pill ${r.is_approved ? "pill--success" : "pill--oos"}">${r.is_approved ? "Visible" : "Hidden"}</span></td>
+          <td>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn--outline btn--sm js-toggle-review" data-id="${r.id}">${r.is_approved ? "Hide" : "Approve"}</button>
+              <button type="button" class="btn btn--danger btn--sm js-delete-review" data-id="${r.id}">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `
+        )
+        .join("");
+    }
+
+    tbody.addEventListener("click", async (e) => {
+      const tog = e.target.closest(".js-toggle-review");
+      if (tog) {
+        await fetch(`/api/admin/reviews/${tog.dataset.id}/toggle`, { method: "PUT" });
+        loadReviews();
+        return;
+      }
+      const del = e.target.closest(".js-delete-review");
+      if (del) {
+        const ok = await confirmAction("Delete Review", "Permanently delete this review?");
+        if (!ok) return;
+        await fetch(`/api/admin/reviews/${del.dataset.id}`, { method: "DELETE" });
+        loadReviews();
+      }
+    });
+
+    loadReviews();
+  }
+
+  async function initAdminReturns() {
+    const tbody = document.getElementById("adminReturnsBody");
+    if (!tbody) return;
+    const statuses = ["Requested", "Approved", "Refunded", "Rejected"];
+
+    async function loadReturns() {
+      const res = await fetch("/api/admin/returns");
+      const data = await res.json();
+      const rows = data.returns || [];
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">No return or refund requests yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows
+        .map(
+          (r) => `
+        <tr>
+          <td><strong>${window.VeloraUI.escapeHtml(r.order_number)}</strong></td>
+          <td>${window.VeloraUI.escapeHtml(r.request_type)}</td>
+          <td>${window.VeloraUI.escapeHtml(r.reason)}</td>
+          <td>${new Date(r.created_at).toLocaleDateString()}</td>
+          <td><span class="status-badge status-badge--${r.status}">${r.status}</span></td>
+          <td>
+            <select class="select js-return-status" data-id="${r.id}" style="padding:6px 10px;">
+              ${statuses.map((st) => `<option value="${st}" ${st === r.status ? "selected" : ""}>${st}</option>`).join("")}
+            </select>
+          </td>
+        </tr>
+      `
+        )
+        .join("");
+    }
+
+    tbody.addEventListener("change", async (e) => {
+      const sel = e.target.closest(".js-return-status");
+      if (!sel) return;
+      const res = await fetch(`/api/admin/returns/${sel.dataset.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: sel.value }),
+      });
+      if (res.ok) {
+        window.VeloraUI.toast(`Return status updated to ${sel.value}.`, "success");
+        loadReturns();
+      }
+    });
+
+    loadReturns();
   }
 
   async function initAdminCustomers() {
@@ -502,7 +741,7 @@
       document.getElementById("customerModalBody").innerHTML = `
         <div style="background:var(--surface-subtle); padding:14px; border-radius:8px; margin-bottom:16px; font-size:0.88rem;">
           <div><strong>Email:</strong> ${window.VeloraUI.escapeHtml(c.email)}</div>
-          <div style="margin-top:4px;"><strong>Total Orders:</strong> ${c.order_count} &middot; <strong>Lifetime Spend:</strong> $${c.total_spent.toFixed(2)}</div>
+          <div style="margin-top:4px;"><strong>Loyalty Points:</strong> ${c.loyalty_points} pts &middot; <strong>Total Orders:</strong> ${c.order_count} &middot; <strong>Spend:</strong> $${c.total_spent.toFixed(2)}</div>
         </div>
         <h4 style="margin-bottom:10px;">Order History</h4>
         ${
@@ -548,6 +787,9 @@
     initOverview();
     initAdminProducts();
     initAdminOrders();
+    initAdminCoupons();
+    initAdminReviews();
+    initAdminReturns();
     initAdminCustomers();
   });
 })();

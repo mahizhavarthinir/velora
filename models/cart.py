@@ -18,6 +18,7 @@ class CartItem(db.Model):
         nullable=False,
     )
     quantity = db.Column(db.Integer, nullable=False, default=1)
+    selected_variant = db.Column(db.String(120), nullable=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -31,7 +32,7 @@ class CartItem(db.Model):
     )
 
     def to_dict(self) -> dict:
-        unit_price = float(self.product.price) if self.product else 0.0
+        unit_price = self.product.effective_price if self.product else 0.0
         return {
             "id": self.id,
             "product_id": self.product_id,
@@ -43,6 +44,7 @@ class CartItem(db.Model):
             "image": self.product.image if self.product else "",
             "category": self.product.category if self.product else "",
             "stock": self.product.stock if self.product else 0,
+            "selected_variant": self.selected_variant or "Standard",
             "quantity": self.quantity,
             "line_total": round(unit_price * self.quantity, 2),
         }

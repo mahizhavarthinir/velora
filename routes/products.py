@@ -1,9 +1,12 @@
+import json
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, session
 from sqlalchemy import or_
 from database import db
+from models.extras import RecentlyViewed, Review, WishlistItem
 from models.product import Category, Product
-from services.auth_service import admin_required
+from services.auth_service import admin_required, get_current_user, login_required
 
 products_bp = Blueprint("products", __name__)
 
@@ -34,6 +37,75 @@ def _parse_int(value, field_name: str, default: int = 0) -> int:
     return parsed
 
 
+def _record_recent_view(product_id: int) -> None:
+    user = get_current_user()
+    if user:
+        existing = RecentlyViewed.query.filter_by(
+            user_id=user.id, product_id=product_id
+        ).first()
+        if existing:
+            existing.viewed_at = datetime.now(timezone.utc)
+        else:
+            db.session.add(RecentlyViewed(user_id=user.id, product_id=product_id))
+        db.session.commit()
+    else:
+        recent = list(session.get("recent_products", []))
+        recent = [pid for pid in recent if pid != product_id]
+        recent.insert(0, product_id)
+        session["recent_products"] = recent[:8]
+        session.modified = True
+
+
+def _get_recent_products(limit: int = 4, exclude_id: int | None = None) -> list[Product]:
+    user = get_current_user()
+    if user:
+        rows = (
+            RecentlyViewed.query.filter_by(user_id=user.id)
+            .order_by(RecentlyViewed.viewed_at.desc())
+            .limit(limit + 1)
+            .all()
+        )
+        prods = [r.product for r in rows if r.product and r.product.id != exclude_id]
+        return prods[:limit]
+    ids = [pid for pid in session.get("recent_products", []) if pid != exclude_id][:limit]
+    if not ids:
+        return []
+    prod_map = {p.id: p for p in Product.query.filter(Product.id.in_(ids)).all()}
+    return [prod_map[pid] for pid in ids if pid in prod_map]
+
+
+def _get_personalized_recommendations(limit: int = 4) -> list[Product]:
+    user = get_current_user()
+    preferred_categories = []
+    if user:
+        wished = WishlistItem.query.filter_by(user_id=user.id).all()
+        preferred_categories.extend(
+            [w.product.category for w in wished if w.product]
+        )
+        recent = RecentlyViewed.query.filter_by(user_id=user.id).limit(5).all()
+        preferred_categories.extend(
+            [r.product.category for r in recent if r.product]
+        )
+    if preferred_categories:
+        recs = (
+            Product.query.filter(
+                Product.category.in_(set(preferred_categories)),
+                Product.stock > 0,
+            )
+            .order_by(Product.rating.desc(), Product.review_count.desc())
+            .limit(limit)
+            .all()
+        )
+        if recs:
+            return recs
+    return (
+        Product.query.filter(Product.stock > 0)
+        .order_by(Product.rating.desc(), Product.review_count.desc())
+        .limit(limit)
+        .all()
+    )
+
+
 @products_bp.route("/")
 def home_page():
     categories = Category.query.order_by(Category.id.asc()).all()
@@ -55,12 +127,25 @@ def home_page():
         .limit(4)
         .all()
     )
+    flash_sales = [
+        p
+        for p in Product.query.filter_by(is_flash_sale=True)
+        .order_by(Product.created_at.desc())
+        .all()
+        if p.active_flash_sale
+    ][:4]
+    recently_viewed = _get_recent_products(limit=4)
+    recommended_products = _get_personalized_recommendations(limit=4)
+
     return render_template(
         "index.html",
         categories=categories,
         featured_products=featured_products,
         new_arrivals=new_arrivals,
         best_sellers=best_sellers,
+        flash_sales=flash_sales,
+        recently_viewed=recently_viewed,
+        recommended_products=recommended_products,
     )
 
 
@@ -75,6 +160,9 @@ def product_details_page(product_id: int):
     product = db.session.get(Product, product_id)
     if not product:
         abort(404)
+
+    _record_recent_view(product.id)
+
     related_products = (
         Product.query.filter(
             Product.category == product.category,
@@ -84,10 +172,30 @@ def product_details_page(product_id: int):
         .limit(4)
         .all()
     )
+    frequently_bought = (
+        Product.query.filter(
+            Product.id != product.id,
+            Product.stock > 0,
+            Product.category != product.category,
+        )
+        .order_by(Product.is_best_seller.desc(), Product.rating.desc())
+        .limit(2)
+        .all()
+    )
+    reviews = (
+        Review.query.filter_by(product_id=product.id, is_approved=True)
+        .order_by(Review.created_at.desc())
+        .all()
+    )
+    recently_viewed = _get_recent_products(limit=4, exclude_id=product.id)
+
     return render_template(
         "product_details.html",
         product=product,
         related_products=related_products,
+        frequently_bought=frequently_bought,
+        reviews=reviews,
+        recently_viewed=recently_viewed,
     )
 
 
@@ -117,6 +225,44 @@ def api_list_categories():
     ), 200
 
 
+@products_bp.route("/api/products/autocomplete", methods=["GET"])
+def api_autocomplete_products():
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"suggestions": [], "categories": []}), 200
+    pattern = f"%{q}%"
+    matches = (
+        Product.query.filter(
+            or_(
+                Product.name.ilike(pattern),
+                Product.category.ilike(pattern),
+                Product.subcategory.ilike(pattern),
+            )
+        )
+        .order_by(Product.is_best_seller.desc(), Product.rating.desc())
+        .limit(6)
+        .all()
+    )
+    cat_matches = (
+        Category.query.filter(Category.name.ilike(pattern)).limit(3).all()
+    )
+    return jsonify(
+        {
+            "suggestions": [
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "category": p.category,
+                    "price": p.effective_price,
+                    "image": p.image,
+                }
+                for p in matches
+            ],
+            "categories": [c.name for c in cat_matches],
+        }
+    ), 200
+
+
 @products_bp.route("/api/products", methods=["GET"])
 def api_list_products():
     query = Product.query
@@ -129,6 +275,7 @@ def api_list_products():
                 Product.name.ilike(pattern),
                 Product.description.ilike(pattern),
                 Product.category.ilike(pattern),
+                Product.subcategory.ilike(pattern),
             )
         )
 
@@ -142,6 +289,12 @@ def api_list_products():
         ).first()
         target_name = matched_cat.name if matched_cat else category_param
         query = query.filter(db.func.lower(Product.category) == target_name.lower())
+
+    subcategory_param = (request.args.get("subcategory") or "").strip()
+    if subcategory_param:
+        query = query.filter(
+            db.func.lower(Product.subcategory) == subcategory_param.lower()
+        )
 
     min_price = request.args.get("min_price")
     if min_price not in (None, ""):
@@ -163,6 +316,12 @@ def api_list_products():
         query = query.filter(Product.is_new_arrival.is_(True))
     if request.args.get("best_seller") == "true":
         query = query.filter(Product.is_best_seller.is_(True))
+    if request.args.get("flash_sale") == "true":
+        now_utc = datetime.now(timezone.utc)
+        query = query.filter(
+            Product.is_flash_sale.is_(True),
+            or_(Product.flash_sale_ends_at.is_(None), Product.flash_sale_ends_at > now_utc),
+        )
     if request.args.get("in_stock") == "true":
         query = query.filter(Product.stock > 0)
 
@@ -220,13 +379,94 @@ def api_get_product(product_id: int):
         .limit(4)
         .all()
     )
+    reviews = (
+        Review.query.filter_by(product_id=product.id, is_approved=True)
+        .order_by(Review.created_at.desc())
+        .all()
+    )
 
     return jsonify(
         {
             "product": product.to_dict(),
             "related_products": [item.to_dict() for item in related],
+            "reviews": [r.to_dict() for r in reviews],
         }
     ), 200
+
+
+@products_bp.route("/api/products/<int:product_id>/reviews", methods=["GET", "POST"])
+def api_product_reviews(product_id: int):
+    product = db.session.get(Product, product_id)
+    if not product:
+        return jsonify({"error": "Product not found."}), 404
+
+    if request.method == "GET":
+        reviews = (
+            Review.query.filter_by(product_id=product_id, is_approved=True)
+            .order_by(Review.created_at.desc())
+            .all()
+        )
+        return jsonify({"reviews": [r.to_dict() for r in reviews]}), 200
+
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Please sign in to post a review."}), 401
+
+    data = request.get_json(silent=True) or {}
+    title = (data.get("title") or "").strip()
+    comment = (data.get("comment") or "").strip()
+    try:
+        rating = int(data.get("rating", 5))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Rating must be between 1 and 5."}), 400
+
+    if not (1 <= rating <= 5):
+        return jsonify({"error": "Rating must be between 1 and 5."}), 400
+    if len(title) < 3 or len(comment) < 8:
+        return jsonify({"error": "Please write a review title and at least 8 characters of feedback."}), 400
+
+    review = Review(
+        product_id=product.id,
+        user_id=user.id,
+        reviewer_name=user.name,
+        rating=rating,
+        title=title,
+        comment=comment,
+        is_approved=True,
+    )
+    db.session.add(review)
+    db.session.flush()
+
+    # Update live rating aggregate
+    approved_reviews = Review.query.filter_by(
+        product_id=product.id, is_approved=True
+    ).all()
+    if approved_reviews:
+        avg = sum(r.rating for r in approved_reviews) / len(approved_reviews)
+        product.rating = Decimal(f"{avg:.2f}")
+        product.review_count = max(product.review_count or 0, len(approved_reviews))
+    db.session.commit()
+
+    return jsonify(
+        {
+            "message": "Review published.",
+            "review": review.to_dict(),
+            "rating": float(product.rating),
+            "review_count": product.review_count,
+        }
+    ), 201
+
+
+@products_bp.route("/api/recommendations", methods=["GET"])
+def api_recommendations():
+    recs = _get_personalized_recommendations(limit=4)
+    return jsonify({"products": [p.to_dict() for p in recs]}), 200
+
+
+@products_bp.route("/api/recently-viewed", methods=["GET"])
+def api_recently_viewed():
+    items = _get_recent_products(limit=6)
+    return jsonify({"products": [p.to_dict() for p in items]}), 200
 
 
 @products_bp.route("/api/products", methods=["POST"])
@@ -236,6 +476,7 @@ def api_create_product():
     name = (data.get("name") or "").strip()
     description = (data.get("description") or "").strip()
     category = (data.get("category") or "").strip()
+    subcategory = (data.get("subcategory") or "").strip() or category
     image = (data.get("image") or "").strip() or "/static/images/prod-headphones.jpg"
 
     if len(name) < 2:
@@ -250,14 +491,19 @@ def api_create_product():
         original_price = _parse_decimal(
             data.get("original_price"), "Original price", allow_none=True
         )
+        flash_price = _parse_decimal(
+            data.get("flash_sale_price"), "Flash sale price", allow_none=True
+        )
         stock = _parse_int(data.get("stock"), "Stock", default=0)
+        rating_val = _parse_decimal(data.get("rating", 4.8), "Rating")
+        if rating_val > Decimal("5.0"):
+            raise ValueError("Rating cannot exceed 5.0.")
     except ValueError as err:
         return jsonify({"error": str(err)}), 400
 
     if original_price is not None and original_price <= price:
         original_price = None
 
-    # Ensure category exists in categories table
     existing_cat = Category.query.filter(
         db.func.lower(Category.name) == category.lower()
     ).first()
@@ -267,19 +513,45 @@ def api_create_product():
     else:
         category = existing_cat.name
 
+    gallery = data.get("gallery_images")
+    if isinstance(gallery, list):
+        gallery_json = json.dumps([g for g in gallery if g])
+    elif isinstance(gallery, str) and gallery.strip():
+        gallery_json = json.dumps([g.strip() for g in gallery.split(",") if g.strip()])
+    else:
+        gallery_json = json.dumps([image])
+
+    variants = data.get("variants")
+    variants_json = json.dumps(variants) if isinstance(variants, dict) else json.dumps(
+        {"colors": ["Signature", "Warm Ivory"], "sizes": ["Standard"]}
+    )
+
+    flash_end = None
+    if data.get("flash_sale_ends_at"):
+        try:
+            flash_end = datetime.fromisoformat(str(data["flash_sale_ends_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            flash_end = None
+
     product = Product(
         name=name,
         description=description,
         price=price,
         original_price=original_price,
         image=image,
+        gallery_images=gallery_json,
         category=category,
+        subcategory=subcategory,
+        variants=variants_json,
         stock=stock,
-        rating=Decimal(str(data.get("rating", 4.8))),
+        rating=rating_val,
         review_count=_parse_int(data.get("review_count"), "Review count", default=0),
         is_featured=bool(data.get("is_featured", False)),
         is_new_arrival=bool(data.get("is_new_arrival", True)),
         is_best_seller=bool(data.get("is_best_seller", False)),
+        is_flash_sale=bool(data.get("is_flash_sale", False)),
+        flash_sale_price=flash_price,
+        flash_sale_ends_at=flash_end,
     )
     db.session.add(product)
     db.session.commit()
@@ -327,10 +599,25 @@ def api_update_product(product_id: int):
             category = existing_cat.name
         product.category = category
 
+    if "subcategory" in data:
+        product.subcategory = (data.get("subcategory") or "").strip() or product.category
+
     if "image" in data:
         image = (data.get("image") or "").strip()
         if image:
             product.image = image
+
+    if "gallery_images" in data:
+        gallery = data.get("gallery_images")
+        if isinstance(gallery, list):
+            product.gallery_images = json.dumps([g for g in gallery if g])
+        elif isinstance(gallery, str):
+            product.gallery_images = json.dumps(
+                [g.strip() for g in gallery.split(",") if g.strip()]
+            )
+
+    if "variants" in data and isinstance(data["variants"], dict):
+        product.variants = json.dumps(data["variants"])
 
     try:
         if "price" in data:
@@ -340,12 +627,28 @@ def api_update_product(product_id: int):
                 data.get("original_price"), "Original price", allow_none=True
             )
             product.original_price = orig if (orig and orig > product.price) else None
+        if "flash_sale_price" in data:
+            product.flash_sale_price = _parse_decimal(
+                data.get("flash_sale_price"), "Flash sale price", allow_none=True
+            )
         if "stock" in data:
             product.stock = _parse_int(data.get("stock"), "Stock")
     except ValueError as err:
         return jsonify({"error": str(err)}), 400
 
-    for bool_field in ("is_featured", "is_new_arrival", "is_best_seller"):
+    if "flash_sale_ends_at" in data:
+        val = data.get("flash_sale_ends_at")
+        if not val:
+            product.flash_sale_ends_at = None
+        else:
+            try:
+                product.flash_sale_ends_at = datetime.fromisoformat(
+                    str(val).replace("Z", "+00:00")
+                )
+            except ValueError:
+                pass
+
+    for bool_field in ("is_featured", "is_new_arrival", "is_best_seller", "is_flash_sale"):
         if bool_field in data:
             setattr(product, bool_field, bool(data[bool_field]))
 

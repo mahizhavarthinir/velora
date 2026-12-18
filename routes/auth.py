@@ -1,6 +1,7 @@
 import re
 from flask import Blueprint, jsonify, redirect, render_template, request, session, url_for
 from database import db
+from models.extras import Notification
 from models.user import User
 from services.auth_service import get_current_user, login_required
 from services.cart_service import merge_guest_cart_to_user
@@ -44,9 +45,18 @@ def api_register():
     if User.query.filter_by(email=email).first():
         return jsonify({"error": "An account with this email already exists."}), 409
 
-    user = User(name=name, email=email, role="customer")
+    user = User(name=name, email=email, role="customer", loyalty_points=100)
     user.set_password(password)
     db.session.add(user)
+    db.session.flush()
+    db.session.add(
+        Notification(
+            user_id=user.id,
+            title="Welcome to VELORA!",
+            message="You received 100 bonus loyalty points to get started.",
+            link="/account",
+        )
+    )
     db.session.commit()
 
     session["user_id"] = user.id

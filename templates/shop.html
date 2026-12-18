@@ -5,7 +5,7 @@
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Shop All Products</h1>
-    <p class="page-hero__subtitle">Thoughtfully crafted essentials retrieved live from our catalogue.</p>
+    <p class="page-hero__subtitle">Curated essentials with instant search, flash deals, and live stock availability.</p>
   </div>
 </section>
 
@@ -32,12 +32,15 @@
       </div>
 
       <div class="filter-panel__group">
-        <div class="filter-panel__heading">Availability &amp; Collection</div>
+        <div class="filter-panel__heading">Availability &amp; Offers</div>
         <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; margin-bottom:8px; cursor:pointer;">
           <input type="checkbox" id="inStockCheckbox"> In Stock Only
         </label>
-        <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; cursor:pointer;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; margin-bottom:8px; cursor:pointer;">
           <input type="checkbox" id="newArrivalCheckbox"> New Arrivals Only
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; cursor:pointer;">
+          <input type="checkbox" id="flashSaleCheckbox"> Flash Sales Only
         </label>
       </div>
 
@@ -47,7 +50,12 @@
     <div>
       <div class="shop-toolbar">
         <form id="shopSearchForm" class="shop-toolbar__search">
-          <input type="search" id="shopSearchInput" class="input" placeholder="Search products by name..." aria-label="Search products">
+          <div class="search-input-wrap">
+            <input type="search" id="shopSearchInput" class="input" style="padding-right:44px;" placeholder="Search products..." aria-label="Search products">
+            <button type="button" class="voice-btn" id="shopVoiceBtn" title="Voice Search" aria-label="Voice search">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            </button>
+          </div>
           <button type="submit" class="btn btn--primary btn--sm">Search</button>
         </form>
 
@@ -63,9 +71,16 @@
         </div>
       </div>
 
-      <div id="shopLoading" class="loader-wrap" style="display:none;">
-        <span class="spinner"></span>
-        <span>Loading curated products...</span>
+      <!-- Skeleton Loading State -->
+      <div id="shopLoading" class="product-grid product-grid--shop" style="display:none;">
+        {% for _ in range(6) %}
+        <div class="skeleton-card">
+          <div class="skeleton-box" style="aspect-ratio:1/1; margin-bottom:14px;"></div>
+          <div class="skeleton-box" style="height:14px; width:45%; margin-bottom:8px;"></div>
+          <div class="skeleton-box" style="height:18px; width:85%; margin-bottom:12px;"></div>
+          <div class="skeleton-box" style="height:34px; width:100%;"></div>
+        </div>
+        {% endfor %}
       </div>
 
       <div id="shopGrid" class="product-grid product-grid--shop"></div>

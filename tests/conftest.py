@@ -1,10 +1,14 @@
+import os
 import pytest
 from app import create_app
 from database import db, init_db_and_seed
 
 
 @pytest.fixture()
-def app():
+def app(monkeypatch):
+    # Ensure test isolation regardless of local .env admin credentials
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@velora.com")
+    monkeypatch.setenv("ADMIN_PASSWORD", "Admin@Velora2026")
     application = create_app("testing")
     with application.app_context():
         init_db_and_seed()
@@ -34,7 +38,10 @@ def admin_client(app):
     client = app.test_client()
     res = client.post(
         "/api/login",
-        json={"email": "admin@velora.com", "password": "Admin@Velora2026"},
+        json={
+            "email": os.environ["ADMIN_EMAIL"],
+            "password": os.environ["ADMIN_PASSWORD"],
+        },
     )
     assert res.status_code == 200
     return client

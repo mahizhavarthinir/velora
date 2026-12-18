@@ -1,5 +1,5 @@
 (function () {
-  async function addToCart(productId, quantity = 1, buttonEl = null) {
+  async function addToCart(productId, quantity = 1, buttonEl = null, variant = null, redirectUrl = null) {
     const originalText = buttonEl ? buttonEl.textContent : "";
     if (buttonEl) {
       buttonEl.disabled = true;
@@ -9,14 +9,22 @@
       const res = await fetch("/api/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ product_id: Number(productId), quantity: Number(quantity) }),
+        body: JSON.stringify({
+          product_id: Number(productId),
+          quantity: Number(quantity),
+          variant: variant || undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         window.VeloraUI.toast(data.error || "Could not add item to cart.", "error");
         return null;
       }
-      window.VeloraUI.updateCartBadge(data.item_count);
+      window.VeloraUI.updateCartBadge(data.item_count, true);
+      if (redirectUrl) {
+        window.location.href = redirectUrl;
+        return data;
+      }
       window.VeloraUI.toast("Added to your shopping cart.", "success");
       return data;
     } catch {
@@ -32,7 +40,6 @@
 
   window.VeloraCart = { addToCart };
 
-  // Global delegated Add-to-Cart listener for cards and wishlist drawer
   document.addEventListener("click", (e) => {
     const btn = e.target.closest(".js-add-to-cart");
     if (!btn) return;
@@ -49,7 +56,31 @@
     const listEl = document.getElementById("cartItemsList");
     if (!listEl) return;
 
+    let currentSummary = null;
+    let appliedDiscount = 0;
+
+    function refreshSummaryNumbers() {
+      if (!currentSummary) return;
+      const subtotal = currentSummary.subtotal;
+      const shipping = currentSummary.shipping;
+      const total = Math.max(0, subtotal + shipping - appliedDiscount);
+
+      document.getElementById("cartSubtotal").textContent = `$${subtotal.toFixed(2)}`;
+      document.getElementById("cartShipping").textContent =
+        shipping === 0 ? "Free" : `$${shipping.toFixed(2)}`;
+
+      const discRow = document.getElementById("cartDiscountRow");
+      if (appliedDiscount > 0) {
+        discRow.style.display = "flex";
+        document.getElementById("cartDiscount").textContent = `-$${appliedDiscount.toFixed(2)}`;
+      } else {
+        discRow.style.display = "none";
+      }
+      document.getElementById("cartTotal").textContent = `$${total.toFixed(2)}`;
+    }
+
     function renderCart(summary) {
+      currentSummary = summary;
       loadingEl.style.display = "none";
       window.VeloraUI.updateCartBadge(summary.item_count);
 
@@ -73,14 +104,11 @@
       } else {
         progressBox.innerHTML = `
           <div>Add <strong>$${summary.amount_to_free_shipping.toFixed(2)}</strong> more for free express shipping.</div>
-          <div class="shipping-progress__bar"><div class="shipping-progress__fill" style="width:${pct}%; background:var(--accent);"></div></div>
+          <div class="shipping-progress__bar"><div class="shipping-progress__fill" style="width:${pct}%; background:var(--coral);"></div></div>
         `;
       }
 
-      document.getElementById("cartSubtotal").textContent = `$${summary.subtotal.toFixed(2)}`;
-      document.getElementById("cartShipping").textContent =
-        summary.shipping === 0 ? "Free" : `$${summary.shipping.toFixed(2)}`;
-      document.getElementById("cartTotal").textContent = `$${summary.total.toFixed(2)}`;
+      refreshSummaryNumbers();
 
       listEl.innerHTML = summary.items
         .map(
@@ -91,7 +119,7 @@
           </a>
           <div>
             <a href="/product/${item.product_id}" class="cart-item__title">${window.VeloraUI.escapeHtml(item.name)}</a>
-            <div class="cart-item__meta">${window.VeloraUI.escapeHtml(item.category)} &middot; $${item.price.toFixed(2)} each &middot; ${item.stock} in stock</div>
+            <div class="cart-item__meta">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; $${item.price.toFixed(2)} each &middot; ${item.stock} in stock</div>
             <div class="cart-item__actions">
               <div class="qty-control">
                 <button type="button" class="js-cart-dec" data-id="${item.product_id}" data-qty="${item.quantity - 1}" aria-label="Decrease quantity">&minus;</button>
@@ -108,6 +136,31 @@
       `
         )
         .join("");
+    }
+
+    const couponBtn = document.getElementById("applyCartCouponBtn");
+    if (couponBtn) {
+      couponBtn.addEventListener("click", async () => {
+        const code = document.getElementById("cartCouponInput").value.trim().toUpperCase();
+        const msgEl = document.getElementById("cartCouponMessage");
+        if (!currentSummary) return;
+        const res = await fetch("/api/coupons/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, subtotal: currentSummary.subtotal }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appliedDiscount = 0;
+          sessionStorage.removeItem("velora_coupon_code");
+          msgEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
+        } else {
+          appliedDiscount = data.discount_amount;
+          sessionStorage.setItem("velora_coupon_code", data.code);
+          msgEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(data.message)}</span>`;
+        }
+        refreshSummaryNumbers();
+      });
     }
 
     async function updateQty(productId, qty) {
@@ -178,11 +231,78 @@
     const emptyEl = document.getElementById("checkoutEmptyState");
     const layoutEl = document.getElementById("checkoutLayout");
     const itemsListEl = document.getElementById("checkoutItemsList");
-    const confirmPanel = document.getElementById("orderConfirmationPanel");
+
+    let cartSummary = null;
+    let couponDiscount = 0;
+    let activeCouponCode = "";
+    let giftCardCredit = 0;
+    let activeGiftCardCode = "";
+
+    function recalcCheckoutTotals() {
+      if (!cartSummary) return;
+      const subtotal = cartSummary.subtotal;
+      const shipping = cartSummary.shipping;
+      let running = Math.max(0, subtotal + shipping - couponDiscount);
+
+      const useLoyaltyEl = document.getElementById("chkUseLoyalty");
+      let loyaltyDisc = 0;
+      if (useLoyaltyEl && useLoyaltyEl.checked) {
+        const availPts = Number(document.body.dataset.loyaltyPoints || 0);
+        const blocks = Math.min(Math.floor(availPts / 100), Math.floor(running / 5));
+        loyaltyDisc = blocks * 5;
+        running = Math.max(0, running - loyaltyDisc);
+      }
+
+      const appliedGift = Math.min(giftCardCredit, running);
+      running = Math.max(0, running - appliedGift);
+
+      document.getElementById("chkSubtotal").textContent = `$${subtotal.toFixed(2)}`;
+      document.getElementById("chkShipping").textContent =
+        shipping === 0 ? "Free" : `$${shipping.toFixed(2)}`;
+
+      const cRow = document.getElementById("chkCouponRow");
+      if (couponDiscount > 0) {
+        cRow.style.display = "flex";
+        document.getElementById("chkCouponDisc").textContent = `-$${couponDiscount.toFixed(2)}`;
+      } else {
+        cRow.style.display = "none";
+      }
+
+      const lRow = document.getElementById("chkLoyaltyRow");
+      if (loyaltyDisc > 0) {
+        lRow.style.display = "flex";
+        document.getElementById("chkLoyaltyDisc").textContent = `-$${loyaltyDisc.toFixed(2)}`;
+      } else {
+        lRow.style.display = "none";
+      }
+
+      const gRow = document.getElementById("chkGiftRow");
+      if (appliedGift > 0) {
+        gRow.style.display = "flex";
+        document.getElementById("chkGiftDisc").textContent = `-$${appliedGift.toFixed(2)}`;
+      } else {
+        gRow.style.display = "none";
+      }
+
+      document.getElementById("chkTotal").textContent = `$${running.toFixed(2)}`;
+    }
+
+    // Saved address quick-fill
+    document.querySelectorAll(".js-use-saved-addr").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("chkName").value = btn.dataset.name;
+        document.getElementById("chkPhone").value = btn.dataset.phone;
+        document.getElementById("chkAddress").value = btn.dataset.street;
+        document.getElementById("chkCity").value = btn.dataset.city;
+        document.getElementById("chkPostal").value = btn.dataset.postal;
+        window.VeloraUI.toast("Delivery address filled.", "success");
+      });
+    });
 
     try {
       const res = await fetch("/api/cart");
       const summary = await res.json();
+      cartSummary = summary;
       loadingEl.style.display = "none";
 
       if (!summary.items || summary.items.length === 0) {
@@ -191,11 +311,6 @@
       }
 
       layoutEl.style.display = "grid";
-      document.getElementById("chkSubtotal").textContent = `$${summary.subtotal.toFixed(2)}`;
-      document.getElementById("chkShipping").textContent =
-        summary.shipping === 0 ? "Free" : `$${summary.shipping.toFixed(2)}`;
-      document.getElementById("chkTotal").textContent = `$${summary.total.toFixed(2)}`;
-
       itemsListEl.innerHTML = summary.items
         .map(
           (item) => `
@@ -203,8 +318,8 @@
           <div style="display:flex; align-items:center; gap:10px;">
             <img src="${window.VeloraUI.escapeHtml(item.image)}" alt="" style="width:48px; height:48px; border-radius:8px; object-fit:cover;">
             <div>
-              <div style="font-weight:600; font-size:0.88rem; color:var(--navy);">${window.VeloraUI.escapeHtml(item.name)}</div>
-              <div style="font-size:0.8rem; color:var(--muted);">Qty: ${item.quantity}</div>
+              <div style="font-weight:600; font-size:0.88rem;">${window.VeloraUI.escapeHtml(item.name)}</div>
+              <div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; Qty: ${item.quantity}</div>
             </div>
           </div>
           <strong>$${item.line_total.toFixed(2)}</strong>
@@ -212,10 +327,74 @@
       `
         )
         .join("");
+
+      const savedCoupon = sessionStorage.getItem("velora_coupon_code");
+      if (savedCoupon) {
+        document.getElementById("chkCouponCode").value = savedCoupon;
+        const cRes = await fetch("/api/coupons/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: savedCoupon, subtotal: cartSummary.subtotal }),
+        });
+        const cData = await cRes.json();
+        if (cRes.ok) {
+          couponDiscount = cData.discount_amount;
+          activeCouponCode = cData.code;
+          document.getElementById("chkCouponStatus").innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(cData.message)}</span>`;
+        }
+      }
+      recalcCheckoutTotals();
     } catch {
       loadingEl.style.display = "none";
       window.VeloraUI.toast("Could not load checkout.", "error");
       return;
+    }
+
+    document.getElementById("chkApplyCouponBtn").addEventListener("click", async () => {
+      const code = document.getElementById("chkCouponCode").value.trim().toUpperCase();
+      const statusEl = document.getElementById("chkCouponStatus");
+      const res = await fetch("/api/coupons/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, subtotal: cartSummary.subtotal }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        couponDiscount = 0;
+        activeCouponCode = "";
+        statusEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
+      } else {
+        couponDiscount = data.discount_amount;
+        activeCouponCode = data.code;
+        statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(data.message)}</span>`;
+      }
+      recalcCheckoutTotals();
+    });
+
+    document.getElementById("chkApplyGiftBtn").addEventListener("click", async () => {
+      const code = document.getElementById("chkGiftCardCode").value.trim().toUpperCase();
+      const statusEl = document.getElementById("chkGiftStatus");
+      const res = await fetch("/api/gift-cards/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        giftCardCredit = 0;
+        activeGiftCardCode = "";
+        statusEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
+      } else {
+        giftCardCredit = data.gift_card.balance;
+        activeGiftCardCode = data.gift_card.code;
+        statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">$${giftCardCredit.toFixed(2)} gift balance applied!</span>`;
+      }
+      recalcCheckoutTotals();
+    });
+
+    const loyaltyToggle = document.getElementById("chkUseLoyalty");
+    if (loyaltyToggle) {
+      loyaltyToggle.addEventListener("change", recalcCheckoutTotals);
     }
 
     form.addEventListener("submit", async (e) => {
@@ -231,15 +410,28 @@
         shipping_address: document.getElementById("chkAddress").value.trim(),
         city: document.getElementById("chkCity").value.trim(),
         postal_code: document.getElementById("chkPostal").value.trim(),
+        delivery_date: document.getElementById("chkDeliveryDate").value,
+        delivery_slot: document.getElementById("chkDeliverySlot").value,
+        payment_method: document.getElementById("chkPaymentMethod").value,
+        coupon_code: activeCouponCode || document.getElementById("chkCouponCode").value.trim().toUpperCase(),
+        gift_card_code: activeGiftCardCode || document.getElementById("chkGiftCardCode").value.trim().toUpperCase(),
+        use_loyalty_points: loyaltyToggle ? loyaltyToggle.checked : false,
       };
 
-      if (Object.values(payload).some((val) => !val)) {
+      if (
+        !payload.customer_name ||
+        !payload.customer_email ||
+        !payload.customer_phone ||
+        !payload.shipping_address ||
+        !payload.city ||
+        !payload.postal_code
+      ) {
         errEl.textContent = "Please complete all delivery fields.";
         return;
       }
 
       btn.disabled = true;
-      btn.textContent = "Placing Order...";
+      btn.textContent = "Confirming Order...";
       try {
         const res = await fetch("/api/orders", {
           method: "POST",
@@ -251,16 +443,10 @@
           errEl.textContent = data.error || "Unable to place order.";
           return;
         }
+        sessionStorage.removeItem("velora_coupon_code");
         window.VeloraUI.updateCartBadge(0);
-        layoutEl.style.display = "none";
-        confirmPanel.style.display = "block";
-        document.getElementById("confirmedOrderNumber").textContent = data.order.order_number;
-        document.getElementById("confirmedOrderMeta").innerHTML = `
-          <div><strong>Deliver To:</strong> ${window.VeloraUI.escapeHtml(data.order.customer_name)} &mdash; ${window.VeloraUI.escapeHtml(data.order.shipping_address)}</div>
-          <div style="margin-top:6px;"><strong>Status:</strong> ${window.VeloraUI.escapeHtml(data.order.status)}</div>
-          <div style="margin-top:6px;"><strong>Total Amount:</strong> $${data.order.total_amount.toFixed(2)}</div>
-        `;
-        window.VeloraUI.toast("Order placed successfully!", "success");
+        // Redirect to dedicated 3D gift-box & confetti celebration page ONLY after DB commit succeeds
+        window.location.href = `/order-success/${data.order.id}`;
       } catch {
         errEl.textContent = "Network error. Please try again.";
       } finally {

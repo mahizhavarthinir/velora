@@ -1,0 +1,332 @@
+from datetime import datetime, timezone
+from database import db
+
+
+class WishlistItem(db.Model):
+    __tablename__ = "wishlists"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    user = db.relationship("User", back_populates="wishlist_items")
+    product = db.relationship("Product", lazy="joined")
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "product_id", name="uq_wishlist_user_product"),
+    )
+
+    def to_dict(self) -> dict:
+        if not self.product:
+            return {"id": self.id, "product_id": self.product_id}
+        data = self.product.to_dict()
+        data["wishlist_id"] = self.id
+        data["product_id"] = self.product_id
+        return data
+
+
+class Review(db.Model):
+    __tablename__ = "reviews"
+
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewer_name = db.Column(db.String(120), nullable=False)
+    rating = db.Column(db.Integer, nullable=False)
+    title = db.Column(db.String(160), nullable=False)
+    comment = db.Column(db.Text, nullable=False)
+    is_approved = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    product = db.relationship("Product", back_populates="reviews")
+
+    __table_args__ = (
+        db.CheckConstraint("rating >= 1 AND rating <= 5", name="ck_reviews_rating"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "product_id": self.product_id,
+            "product_name": self.product.name if self.product else "",
+            "user_id": self.user_id,
+            "reviewer_name": self.reviewer_name,
+            "rating": self.rating,
+            "title": self.title,
+            "comment": self.comment,
+            "is_approved": bool(self.is_approved),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class Coupon(db.Model):
+    __tablename__ = "coupons"
+
+    id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(40), unique=True, nullable=False, index=True)
+    description = db.Column(db.String(220), nullable=False)
+    discount_type = db.Column(db.String(20), nullable=False, default="percent")
+    discount_value = db.Column(db.Numeric(10, 2), nullable=False)
+    min_order_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    max_discount = db.Column(db.Numeric(10, 2), nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
+    usage_count = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def is_currently_valid(self, subtotal: float) -> tuple[bool, str]:
+        if not self.is_active:
+            return False, "This coupon is currently inactive."
+        if self.expires_at:
+            exp = self.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp <= datetime.now(timezone.utc):
+                return False, "This coupon has expired."
+        if subtotal < float(self.min_order_amount or 0):
+            return (
+                False,
+                f"Minimum order amount of ${float(self.min_order_amount):.2f} required for {self.code}.",
+            )
+        return True, "Coupon applied."
+
+    def compute_discount(self, subtotal: float) -> float:
+        if self.discount_type == "fixed":
+            disc = float(self.discount_value)
+        else:
+            disc = subtotal * (float(self.discount_value) / 100.0)
+        if self.max_discount is not None:
+            disc = min(disc, float(self.max_discount))
+        return round(min(disc, subtotal), 2)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "description": self.description,
+            "discount_type": self.discount_type,
+            "discount_value": float(self.discount_value),
+            "min_order_amount": float(self.min_order_amount or 0),
+            "max_discount": float(self.max_discount)
+            if self.max_discount is not None
+            else None,
+            "is_active": bool(self.is_active),
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "usage_count": int(self.usage_count or 0),
+        }
+
+
+class GiftCard(db.Model):
+    __tablename__ = "gift_cards"
+
+    id = db.Column(db.Integer, primary_key=True)
+    code = db.Column(db.String(40), unique=True, nullable=False, index=True)
+    initial_balance = db.Column(db.Numeric(10, 2), nullable=False)
+    balance = db.Column(db.Numeric(10, 2), nullable=False)
+    recipient_email = db.Column(db.String(180), nullable=True)
+    message = db.Column(db.String(300), nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "initial_balance": float(self.initial_balance),
+            "balance": float(self.balance),
+            "recipient_email": self.recipient_email or "",
+            "message": self.message or "",
+            "is_active": bool(self.is_active),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class Address(db.Model):
+    __tablename__ = "addresses"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    label = db.Column(db.String(50), nullable=False, default="Home")
+    full_name = db.Column(db.String(120), nullable=False)
+    phone = db.Column(db.String(40), nullable=False)
+    street_address = db.Column(db.Text, nullable=False)
+    city = db.Column(db.String(100), nullable=False)
+    postal_code = db.Column(db.String(20), nullable=False)
+    is_default = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    user = db.relationship("User", back_populates="addresses")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "full_name": self.full_name,
+            "phone": self.phone,
+            "street_address": self.street_address,
+            "city": self.city,
+            "postal_code": self.postal_code,
+            "is_default": bool(self.is_default),
+        }
+
+
+class ReturnRequest(db.Model):
+    __tablename__ = "return_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_type = db.Column(db.String(20), nullable=False, default="Return")
+    reason = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="Requested")
+    admin_notes = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    order = db.relationship("Order", back_populates="return_requests")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "order_number": self.order.order_number if self.order else "",
+            "user_id": self.user_id,
+            "request_type": self.request_type,
+            "reason": self.reason,
+            "status": self.status,
+            "admin_notes": self.admin_notes or "",
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class Notification(db.Model):
+    __tablename__ = "notifications"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title = db.Column(db.String(140), nullable=False)
+    message = db.Column(db.String(300), nullable=False)
+    link = db.Column(db.String(200), nullable=True)
+    is_read = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    user = db.relationship("User", back_populates="notifications")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "message": self.message,
+            "link": self.link or "/orders",
+            "is_read": bool(self.is_read),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class RecentlyViewed(db.Model):
+    __tablename__ = "recently_viewed"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    viewed_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    product = db.relationship("Product", lazy="joined")
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "product_id", name="uq_recent_user_product"),
+    )
+
+
+class SupportTicket(db.Model):
+    __tablename__ = "support_tickets"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    name = db.Column(db.String(120), nullable=False)
+    email = db.Column(db.String(180), nullable=False)
+    subject = db.Column(db.String(180), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="Open")
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "email": self.email,
+            "subject": self.subject,
+            "message": self.message,
+            "status": self.status,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }

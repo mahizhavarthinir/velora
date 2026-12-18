@@ -3,7 +3,10 @@
     <div class="product-card__badges">
       {% if product.stock <= 0 %}
       <span class="pill pill--oos">Out of Stock</span>
-      {% elif product.discount_percent > 0 %}
+      {% elif product.active_flash_sale %}
+      <span class="pill pill--flash">Flash Sale</span>
+      {% endif %}
+      {% if product.stock > 0 and product.discount_percent > 0 %}
       <span class="pill pill--discount">{{ product.discount_percent }}% OFF</span>
       {% endif %}
       {% if product.is_new_arrival %}
@@ -11,17 +14,29 @@
       {% endif %}
     </div>
 
-    <button
-      type="button"
-      class="wishlist-toggle"
-      aria-label="Save {{ product.name }} to wishlist"
-      data-wishlist-id="{{ product.id }}"
-      data-wishlist-name="{{ product.name }}"
-      data-wishlist-price="{{ '%.2f'|format(product.price|float) }}"
-      data-wishlist-image="{{ product.image }}"
-    >
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-    </button>
+    <div class="card-float-actions">
+      <button
+        type="button"
+        class="wishlist-toggle"
+        aria-label="Save {{ product.name }} to wishlist"
+        data-wishlist-id="{{ product.id }}"
+        data-wishlist-name="{{ product.name }}"
+        data-wishlist-price="{{ '%.2f'|format(product.effective_price) }}"
+        data-wishlist-image="{{ product.image }}"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+      </button>
+      <button
+        type="button"
+        class="compare-toggle"
+        title="Compare product"
+        aria-label="Compare {{ product.name }}"
+        data-compare-id="{{ product.id }}"
+        data-compare-name="{{ product.name }}"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+      </button>
+    </div>
 
     <a href="{{ url_for('products.product_details_page', product_id=product.id) }}">
       <img src="{{ product.image }}" alt="{{ product.name }}" class="product-card__image" loading="lazy">
@@ -41,8 +56,10 @@
 
     <div class="product-card__footer">
       <div class="price-block">
-        <span class="price-current">${{ '%.2f'|format(product.price|float) }}</span>
-        {% if product.original_price %}
+        <span class="price-current">${{ '%.2f'|format(product.effective_price) }}</span>
+        {% if product.active_flash_sale %}
+        <span class="price-original">${{ '%.2f'|format(product.price|float) }}</span>
+        {% elif product.original_price %}
         <span class="price-original">${{ '%.2f'|format(product.original_price|float) }}</span>
         {% endif %}
       </div>
@@ -52,7 +69,7 @@
         data-product-id="{{ product.id }}"
         {% if product.stock <= 0 %}disabled{% endif %}
       >
-        {% if product.stock > 0 %}Add to Cart{% else %}Sold Out{% endif %}
+        {% if product.stock > 0 %}Quick Add{% else %}Sold Out{% endif %}
       </button>
     </div>
   </div>
