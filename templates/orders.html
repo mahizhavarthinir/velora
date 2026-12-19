@@ -75,8 +75,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   const modalBody = document.getElementById("modalOrderBody");
   const modalTitle = document.getElementById("modalOrderNumber");
   const returnModal = document.getElementById("returnRequestModal");
+  let activeTrackingSource = null;
 
-  document.getElementById("closeOrderModalBtn").addEventListener("click", () => modal.classList.remove("is-open"));
+  function closeOrderModal() {
+    if (activeTrackingSource) {
+      activeTrackingSource.close();
+      activeTrackingSource = null;
+    }
+    modal.classList.remove("is-open");
+  }
+
+  document.getElementById("closeOrderModalBtn").addEventListener("click", closeOrderModal);
   document.getElementById("closeReturnModalBtn").addEventListener("click", () => returnModal.classList.remove("is-open"));
 
   function formatDate(iso) {
@@ -110,8 +119,23 @@ document.addEventListener("DOMContentLoaded", async () => {
         <div><strong>Recipient:</strong> ${window.VeloraUI.escapeHtml(order.customer_name)} (${window.VeloraUI.escapeHtml(order.customer_phone)})</div>
         <div style="margin-top:4px;"><strong>Delivery Address:</strong> ${window.VeloraUI.escapeHtml(order.shipping_address)}</div>
         <div style="margin-top:4px;"><strong>Scheduled Window:</strong> ${window.VeloraUI.escapeHtml(order.delivery_date || "Standard")} &middot; ${window.VeloraUI.escapeHtml(order.delivery_slot || "")}</div>
-        <div style="margin-top:4px;"><strong>Placed On:</strong> ${formatDate(order.created_at)}</div>
+        ${order.fulfillment_center_name ? `<div style="margin-top:4px;"><strong>Fulfilment Centre:</strong> ${window.VeloraUI.escapeHtml(order.fulfillment_center_name)}${order.is_quick_commerce ? " &middot; Quick Commerce" : ""}</div>` : ""}
+        ${order.delivery_partner ? `<div style="margin-top:4px;"><strong>Delivery Partner:</strong> ${window.VeloraUI.escapeHtml(order.delivery_partner.name)} (${window.VeloraUI.escapeHtml(order.delivery_partner.vehicle_type)})</div>` : ""}
+        <div style="margin-top:4px;"><strong>Placed On:</strong> ${formatDate(order.created_at)} &middot; <span id="sseTrackingBadge" style="color:var(--success); font-weight:600;">Connecting live tracker...</span></div>
       </div>
+      ${(order.status_history && order.status_history.length) ? `
+      <div style="margin-bottom:16px;">
+        <div style="font-size:0.82rem; font-weight:700; text-transform:uppercase; color:var(--muted); margin-bottom:6px;">Tracking Audit Log</div>
+        <div id="orderHistoryList" style="display:flex; flex-direction:column; gap:6px; font-size:0.82rem;">
+          ${order.status_history.map(h => `
+            <div style="padding:8px 10px; border-left:3px solid var(--coral); background:var(--surface-subtle); border-radius:4px;">
+              <strong>${window.VeloraUI.escapeHtml(h.to_status)}</strong>
+              <span style="color:var(--muted); margin-left:6px;">${formatDate(h.created_at)}</span>
+              ${h.note ? `<div style="color:var(--muted); margin-top:2px;">${window.VeloraUI.escapeHtml(h.note)}</div>` : ""}
+            </div>
+          `).join("")}
+        </div>
+      </div>` : ""}
       <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
         ${order.items.map(item => `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:10px; border-bottom:1px solid var(--border);">
@@ -138,6 +162,32 @@ document.addEventListener("DOMContentLoaded", async () => {
       </div>
     `;
     modal.classList.add("is-open");
+
+    if (activeTrackingSource) {
+      activeTrackingSource.close();
+      activeTrackingSource = null;
+    }
+    const badgeEl = document.getElementById("sseTrackingBadge");
+    if (window.EventSource) {
+      const es = new EventSource(`/api/orders/${order.id}/stream?max_seconds=20`);
+      activeTrackingSource = es;
+      es.addEventListener("tracking_snapshot", () => {
+        if (badgeEl) badgeEl.textContent = "Live Updates Active (SSE)";
+      });
+      es.addEventListener("status_update", async () => {
+        const refRes = await fetch(`/api/orders/${order.id}/tracking`);
+        if (refRes.ok) {
+          const fullRes = await fetch(`/api/orders/${order.id}`);
+          const fullData = await fullRes.json();
+          if (fullRes.ok && fullData.order) renderOrderModal(fullData.order);
+        }
+      });
+      es.onerror = () => {
+        if (badgeEl) badgeEl.textContent = "HTTP Tracking Active";
+      };
+    } else if (badgeEl) {
+      badgeEl.textContent = "HTTP Tracking Active";
+    }
   }
 
   async function loadOrders() {

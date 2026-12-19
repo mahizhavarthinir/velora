@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Delivery Partner Portal — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <h1 class="page-hero__title">Delivery Partner Console</h1>
+    <p class="page-hero__subtitle">
+      Signed in as <strong>{{ partner.name if partner else current_user.name }}</strong>
+      {% if partner and partner.fulfillment_center %}
+        &middot; Hub: {{ partner.fulfillment_center.name }}
+      {% endif %}
+    </p>
+  </div>
+</section>
+
+<section class="container" style="padding-bottom:60px;">
+  <div id="partnerOrdersLoading" class="loader-wrap">
+    <span class="spinner"></span>
+    <span>Loading assigned deliveries...</span>
+  </div>
+  <div id="partnerOrdersEmpty" class="empty-state" style="display:none; margin-block:36px;">
+    <h2 class="empty-state__title">No Assigned Deliveries</h2>
+    <p class="empty-state__text">Assigned customer orders will appear here once dispatched by an administrator.</p>
+  </div>
+  <div id="partnerOrdersList" style="display:grid; gap:16px;"></div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const loadingEl = document.getElementById("partnerOrdersLoading");
+  const emptyEl = document.getElementById("partnerOrdersEmpty");
+  const listEl = document.getElementById("partnerOrdersList");
+
+  async function loadPartnerOrders() {
+    const res = await fetch("/api/delivery-partner/orders");
+    const data = await res.json();
+    loadingEl.style.display = "none";
+    const orders = data.orders || [];
+    if (!orders.length) {
+      emptyEl.style.display = "block";
+      listEl.innerHTML = "";
+      return;
+    }
+    emptyEl.style.display = "none";
+    listEl.innerHTML = orders.map(o => `
+      <article class="card-panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+          <div>
+            <strong>${window.VeloraUI.escapeHtml(o.order_number)}</strong>
+            <span class="status-badge status-badge--${o.status}" style="margin-left:8px;">${window.VeloraUI.escapeHtml(o.status)}</span>
+            <span class="pill pill--flash" style="margin-left:6px;">${window.VeloraUI.escapeHtml(o.delivery_status || "")}</span>
+          </div>
+          <div style="font-size:0.84rem; color:var(--muted);">${window.VeloraUI.escapeHtml(o.estimated_delivery || o.delivery_slot || "")}</div>
+        </div>
+        <div style="font-size:0.88rem; margin-bottom:12px;">
+          <div><strong>Recipient:</strong> ${window.VeloraUI.escapeHtml(o.customer_name)} &middot; ${window.VeloraUI.escapeHtml(o.customer_phone)}</div>
+          <div><strong>Address:</strong> ${window.VeloraUI.escapeHtml(o.shipping_address)}</div>
+          <div><strong>Items (${o.item_count}):</strong> ${o.items.map(i => `${window.VeloraUI.escapeHtml(i.product_name)} x${i.quantity}`).join(", ")}</div>
+        </div>
+        ${!["Delivered", "Cancelled"].includes(o.status) ? `
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <button type="button" class="btn btn--outline btn--sm js-dp-status" data-id="${o.id}" data-status="Picked Up">Picked Up</button>
+            <button type="button" class="btn btn--outline btn--sm js-dp-status" data-id="${o.id}" data-status="Out for Delivery">Out for Delivery</button>
+            <button type="button" class="btn btn--primary btn--sm js-dp-deliver" data-id="${o.id}">Mark Delivered</button>
+            <button type="button" class="btn btn--danger btn--sm js-dp-fail" data-id="${o.id}">Report Failed Attempt</button>
+          </div>
+        ` : `<div style="font-size:0.82rem; color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(o.delivery_proof_note || "Delivery finalized.")}</div>`}
+      </article>
+    `).join("");
+  }
+
+  listEl.addEventListener("click", async (e) => {
+    const simpleBtn = e.target.closest(".js-dp-status");
+    if (simpleBtn) {
+      const res = await fetch(`/api/delivery-partner/orders/${simpleBtn.dataset.id}/status`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_status: simpleBtn.dataset.status }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Update failed."), res.ok ? "success" : "error");
+      if (res.ok) loadPartnerOrders();
+      return;
+    }
+
+    const deliverBtn = e.target.closest(".js-dp-deliver");
+    if (deliverBtn) {
+      const proof = prompt("Delivery proof note (e.g., Handed to recipient):") || "Handed over to recipient";
+      const res = await fetch(`/api/delivery-partner/orders/${deliverBtn.dataset.id}/status`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_status: "Delivered", proof_note: proof }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Update failed."), res.ok ? "success" : "error");
+      if (res.ok) loadPartnerOrders();
+      return;
+    }
+
+    const failBtn = e.target.closest(".js-dp-fail");
+    if (failBtn) {
+      const reason = prompt("Reason for failed delivery attempt (min 5 chars):");
+      if (!reason) return;
+      const res = await fetch(`/api/delivery-partner/orders/${failBtn.dataset.id}/status`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_status: "Failed", failure_reason: reason }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Update failed."), res.ok ? "success" : "error");
+      if (res.ok) loadPartnerOrders();
+    }
+  });
+
+  loadPartnerOrders();
+});
+</script>
+{% endblock %}

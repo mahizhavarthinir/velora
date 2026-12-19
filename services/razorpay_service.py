@@ -19,6 +19,12 @@ from services.order_service import (
     prepare_checkout_snapshot,
 )
 from services.otp_service import notify_order_sms_event
+from services.quick_commerce_service import (
+    QuickCommerceError,
+    record_order_status_history,
+    release_center_stock_for_order,
+    reserve_center_stock_for_lines,
+)
 
 RAZORPAY_API_BASE = "https://api.razorpay.com/v1"
 
@@ -189,7 +195,10 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
         postal_code=snap["postal_code"],
         delivery_date=snap["delivery_date"],
         delivery_slot=snap["delivery_slot"],
-        estimated_delivery=snap["delivery_date"],
+        estimated_delivery=snap["estimated_delivery"],
+        fulfillment_center_id=snap["fulfillment_center_id"],
+        delivery_zone_id=snap["delivery_zone_id"],
+        is_quick_commerce=snap["is_quick_commerce"],
         payment_method="Razorpay",
         payment_status="Awaiting Payment",
         payment_gateway="razorpay",
@@ -210,6 +219,26 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
                 price=unit_price,
             )
         )
+
+    if snap.get("is_quick_commerce") and snap.get("fulfillment_center_id"):
+        try:
+            reserve_center_stock_for_lines(
+                center_id=snap["fulfillment_center_id"],
+                line_specs=snap["line_specs"],
+                reference_id=order.order_number,
+                actor_user_id=user_id,
+            )
+        except QuickCommerceError as err:
+            db.session.rollback()
+            raise OrderError(err.message, err.status_code)
+
+    record_order_status_history(
+        order,
+        None,
+        "Pending",
+        note="Awaiting Razorpay payment confirmation",
+        changed_by_user_id=user_id,
+    )
 
     try:
         rzp_order = _razorpay_api_call(
@@ -349,8 +378,18 @@ def record_razorpay_failure_or_cancel(
     tx.status = "cancelled" if cancelled else "failed"
     tx.failure_code = (failure_code or ("CHECKOUT_CANCELLED" if cancelled else "PAYMENT_FAILED"))[:60]
     tx.failure_reason = (failure_reason or ("Payment dismissed by user." if cancelled else "Payment failed."))[:255]
+    prev_status = tx.order.status
     tx.order.payment_status = "Cancelled" if cancelled else "Failed"
     tx.order.status = "Cancelled"
+    if tx.order.is_quick_commerce and tx.order.fulfillment_center_id:
+        release_center_stock_for_order(tx.order, from_reservation=True, actor_user_id=user_id)
+    record_order_status_history(
+        tx.order,
+        prev_status,
+        "Cancelled",
+        note=tx.failure_reason or "Payment cancelled/failed",
+        changed_by_user_id=user_id,
+    )
     db.session.commit()
     if not cancelled:
         notify_order_sms_event(tx.order, "payment_failed", extra_note=tx.failure_reason or "")

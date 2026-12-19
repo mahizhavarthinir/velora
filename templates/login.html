@@ -117,6 +117,8 @@
       window.location.href = nextUrl;
     } else if (user.role === "admin") {
       window.location.href = "/admin";
+    } else if (user.role === "delivery_partner") {
+      window.location.href = "/delivery-partner";
     } else {
       window.location.href = "/";
     }

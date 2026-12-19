@@ -1,0 +1,103 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Delivery Partners &amp; Tracking — VELORA Admin{% endblock %}
+{% block page_heading %}Delivery Partners, Assignments &amp; Order Tracking{% endblock %}
+
+{% block admin_content %}
+<div class="card-panel" style="margin-bottom:24px;">
+  <h2 style="font-size:1.1rem; margin-bottom:14px;">Register Delivery Partner</h2>
+  <form id="deliveryPartnerForm" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
+    <div>
+      <label class="form-label" for="dpName">Full Name *</label>
+      <input type="text" id="dpName" class="input" placeholder="Rohan Kulkarni" required>
+    </div>
+    <div>
+      <label class="form-label" for="dpPhone">Phone *</label>
+      <input type="text" id="dpPhone" class="input" placeholder="+919876543210" required>
+    </div>
+    <div>
+      <label class="form-label" for="dpVehicle">Vehicle Type</label>
+      <select id="dpVehicle" class="select">
+        <option value="Two-Wheeler">Two-Wheeler</option>
+        <option value="EV Scooter">EV Scooter</option>
+        <option value="Compact Van">Compact Van</option>
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="dpVehicleNum">Vehicle Number</label>
+      <input type="text" id="dpVehicleNum" class="input" placeholder="KA-01-EF-1234">
+    </div>
+    <div>
+      <label class="form-label" for="dpCenterId">Assigned Centre</label>
+      <select id="dpCenterId" class="select"></select>
+    </div>
+    <div>
+      <label class="form-label" for="dpEmail">Portal Email (Optional Login)</label>
+      <input type="email" id="dpEmail" class="input" placeholder="partner@velora.com">
+    </div>
+    <div>
+      <label class="form-label" for="dpPassword">Portal Password (8+ chars)</label>
+      <input type="password" id="dpPassword" class="input" placeholder="Min 8 chars, upper+lower+num">
+    </div>
+    <div style="display:flex; align-items:end;">
+      <button type="submit" class="btn btn--primary btn--sm">Add Delivery Partner</button>
+    </div>
+  </form>
+</div>
+
+<div class="table-card" style="margin-bottom:24px;">
+  <div style="padding:14px 16px; border-bottom:1px solid var(--border);"><strong>Delivery Partners</strong></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Contact</th>
+          <th>Vehicle</th>
+          <th>Centre</th>
+          <th>Status</th>
+          <th>Active</th>
+        </tr>
+      </thead>
+      <tbody id="deliveryPartnersBody">
+        <tr><td colspan="6" style="color:var(--muted);">No delivery partners registered yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="table-card">
+  <div style="padding:14px 16px; border-bottom:1px solid var(--border);"><strong>Order Partner Assignment &amp; Live Tracking</strong></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Customer &amp; PIN</th>
+          <th>Centre / Mode</th>
+          <th>Status</th>
+          <th>Assigned Partner</th>
+          <th>Assign</th>
+          <th>History</th>
+        </tr>
+      </thead>
+      <tbody id="adminAssignmentOrdersBody">
+        <tr><td colspan="7" style="color:var(--muted);">Loading orders...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="trackingTimelineModal" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-header">
+      <h3 id="trackingTimelineTitle" style="font-size:1.2rem;">Order Tracking History</h3>
+      <button type="button" class="icon-btn" id="closeTrackingTimelineBtn">&times;</button>
+    </div>
+    <div id="trackingTimelineBody"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/operations_admin.js') }}"></script>
+{% endblock %}

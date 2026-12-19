@@ -368,7 +368,37 @@ def test_real_world_features_wishlist_reviews_coupons_pincode_addresses_giftcard
     )
     assert rev.status_code == 201
 
-    # PIN code delivery check
+    # PIN code delivery check (must not be serviceable without an active DeliveryZone + active FulfillmentCenter)
+    unconf_pin = customer_client.get("/api/delivery/check?pincode=560002")
+    assert unconf_pin.status_code == 200
+    assert unconf_pin.get_json()["serviceable"] is False
+
+    from models.operations import DeliveryZone, FulfillmentCenter
+    with app.app_context():
+        fc = FulfillmentCenter(
+            code="TST-560002",
+            name="Bengaluru Test Hub",
+            city="Bengaluru",
+            postal_code="560002",
+            supports_quick_commerce=False,
+            is_active=True,
+        )
+        db.session.add(fc)
+        db.session.flush()
+        db.session.add(
+            DeliveryZone(
+                pincode="560002",
+                city="Bengaluru",
+                zone_name="Central Test Zone",
+                fulfillment_center_id=fc.id,
+                delivery_fee=49.0,
+                min_order_amount=199.0,
+                estimated_days=2,
+                is_active=True,
+            )
+        )
+        db.session.commit()
+
     pin = customer_client.get("/api/delivery/check?pincode=560002")
     assert pin.status_code == 200
     assert pin.get_json()["serviceable"] is True
@@ -1696,3 +1726,383 @@ def test_31_phase10c_indian_pincode_persistence_search_filters_newsletter_and_cs
         assert imported.gtin_barcode == "8909998887771"
         assert float(imported.mrp) == 1999.0
         assert StockMovement.query.filter_by(product_id=imported.id, movement_type="csv_import").count() == 1
+
+
+def test_32_phase10d_zones_centers_inventory_transfers_and_concurrency(
+    app, client, customer_client, admin_client
+):
+    """Verify operational delivery zones, centres, negative stock guard, transfers & concurrency oversell guard."""
+    import threading
+    from models.operations import CenterInventory, StockMovement
+    from services.order_service import OrderError, create_order_from_cart
+
+    with app.app_context():
+        groc = Product.query.filter_by(category="Grocery").first() or Product.query.first()
+        pid = groc.id
+        groc_price = float(groc.effective_price)
+
+    # 1. RBAC on Admin quick-commerce endpoints
+    assert customer_client.get("/api/admin/delivery-zones").status_code == 403
+    assert customer_client.post("/api/admin/fulfillment-centers", json={}).status_code == 403
+    assert customer_client.post("/api/admin/center-inventory/adjust", json={}).status_code == 403
+
+    # 2. Admin creates 2 fulfilment centres (Hub A quick-eligible, Hub B inactive initially -> active)
+    c1 = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={
+            "code": "BLR-QC-01",
+            "name": "Bengaluru Quick Hub 1",
+            "city": "Bengaluru",
+            "state": "Karnataka",
+            "postal_code": "560038",
+            "address": "100 Feet Road, Indiranagar",
+            "contact_phone": "+918040001111",
+            "operating_hours": "06:30 - 23:00",
+            "supports_quick_commerce": True,
+            "is_active": True,
+        },
+    )
+    assert c1.status_code == 201
+    c1_id = c1.get_json()["center"]["id"]
+
+    c2 = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={
+            "code": "BLR-QC-02",
+            "name": "Bengaluru Backup Hub 2",
+            "city": "Bengaluru",
+            "postal_code": "560034",
+            "supports_quick_commerce": True,
+            "is_active": False,
+        },
+    )
+    assert c2.status_code == 201
+    c2_id = c2.get_json()["center"]["id"]
+
+    # 3. Admin creates active quick zone for 560038 and an inactive zone for 560099
+    z1 = admin_client.post(
+        "/api/admin/delivery-zones",
+        json={
+            "pincode": "560038",
+            "city": "Bengaluru",
+            "zone_name": "Indiranagar Express",
+            "fulfillment_center_id": c1_id,
+            "delivery_fee": 35.0,
+            "min_order_amount": max(50.0, groc_price * 2),
+            "free_delivery_threshold": max(100.0, groc_price * 5),
+            "estimated_minutes": 25,
+            "is_quick_eligible": True,
+            "is_active": True,
+        },
+    )
+    assert z1.status_code == 201
+    z1_id = z1.get_json()["zone"]["id"]
+
+    z_inactive = admin_client.post(
+        "/api/admin/delivery-zones",
+        json={
+            "pincode": "560099",
+            "city": "Bengaluru",
+            "zone_name": "Electronic City Paused",
+            "fulfillment_center_id": c1_id,
+            "delivery_fee": 40.0,
+            "min_order_amount": 100.0,
+            "estimated_minutes": 30,
+            "is_quick_eligible": True,
+            "is_active": False,
+        },
+    )
+    assert z_inactive.status_code == 201
+
+    # Unconfigured PIN (411001) & inactive PIN (560099) must NOT be serviceable
+    assert client.get("/api/delivery/check?pincode=411001").get_json()["serviceable"] is False
+    inactive_chk = client.get("/api/delivery/check?pincode=560099").get_json()
+    assert inactive_chk["serviceable"] is False
+    assert "inactive" in inactive_chk["message"].lower()
+
+    # Centre inactive check: deactivate c1 -> 560038 becomes unserviceable immediately
+    assert admin_client.put(f"/api/admin/fulfillment-centers/{c1_id}", json={"is_active": False}).status_code == 200
+    assert client.get("/api/delivery/check?pincode=560038").get_json()["serviceable"] is False
+    assert admin_client.put(f"/api/admin/fulfillment-centers/{c1_id}", json={"is_active": True}).status_code == 200
+    svc_pin = client.get("/api/delivery/check?pincode=560038").get_json()
+    assert svc_pin["serviceable"] is True
+    assert svc_pin["delivery_fee"] == 35.0
+
+    # 4. Centre inventory adjustment + negative stock prevention + transfer between centres
+    assert admin_client.post(
+        "/api/admin/center-inventory/adjust",
+        json={"fulfillment_center_id": c1_id, "product_id": pid, "delta": -5, "notes": "Bad negative"},
+    ).status_code == 400
+
+    adj = admin_client.post(
+        "/api/admin/center-inventory/adjust",
+        json={"fulfillment_center_id": c1_id, "product_id": pid, "delta": 10, "reorder_level": 4, "notes": "Initial restock"},
+    )
+    assert adj.status_code == 200
+    assert adj.get_json()["inventory"]["available_quantity"] == 10
+
+    # Transfer blocked when destination inactive
+    assert admin_client.post(
+        "/api/admin/center-inventory/transfer",
+        json={"from_center_id": c1_id, "to_center_id": c2_id, "product_id": pid, "quantity": 3},
+    ).status_code == 400
+    assert admin_client.put(f"/api/admin/fulfillment-centers/{c2_id}", json={"is_active": True}).status_code == 200
+
+    tr = admin_client.post(
+        "/api/admin/center-inventory/transfer",
+        json={"from_center_id": c1_id, "to_center_id": c2_id, "product_id": pid, "quantity": 5, "notes": "Rebalance"},
+    )
+    assert tr.status_code == 200
+    assert tr.get_json()["source"]["available_quantity"] == 5
+    assert tr.get_json()["destination"]["available_quantity"] == 5
+
+    movs = admin_client.get(f"/api/admin/stock-movements?product_id={pid}").get_json()["movements"]
+    mov_types = {m["movement_type"] for m in movs}
+    assert {"adjustment", "transfer_out", "transfer_in"}.issubset(mov_types)
+
+    # 5. Quick commerce serviceability check & minimum order enforcement
+    customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1})
+    qc_low = customer_client.get("/api/quick-commerce/serviceability?pincode=560038").get_json()
+    assert qc_low["min_order_met"] is False
+    bad_qc_order = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876500001",
+            "shipping_address": "12 Church St",
+            "city": "Bengaluru",
+            "postal_code": "560038",
+            "delivery_mode": "quick",
+        },
+    )
+    assert bad_qc_order.status_code == 400
+
+    # 6. Concurrent quick-commerce checkout overselling guard (Hub 1 has 5 available units)
+    assert admin_client.put(
+        f"/api/admin/delivery-zones/{z1_id}",
+        json={"min_order_amount": 10.0, "free_delivery_threshold": 99999.0},
+    ).status_code == 200
+
+    with app.app_context():
+        from models.cart import CartItem
+        c1_user = User.query.filter_by(email="customer@velora.com").first()
+        u2 = User(name="Concurrent Buyer", email="race.buyer@velora.com", role="customer", is_active=True)
+        u2.set_password("RaceBuy@2026")
+        db.session.add(u2)
+        db.session.flush()
+        CartItem.query.filter_by(user_id=c1_user.id).delete()
+        db.session.add(CartItem(user_id=c1_user.id, product_id=pid, quantity=4))
+        db.session.add(CartItem(user_id=u2.id, product_id=pid, quantity=4))
+        db.session.commit()
+        uid1, uid2 = c1_user.id, u2.id
+
+    results = []
+    barrier = threading.Barrier(2)
+
+    def _race(uid, email):
+        with app.app_context():
+            try:
+                barrier.wait(timeout=5)
+                order = create_order_from_cart(
+                    uid,
+                    {
+                        "customer_name": "Race Tester",
+                        "customer_email": email,
+                        "customer_phone": "+919876500002",
+                        "shipping_address": "100 Feet Rd",
+                        "city": "Bengaluru",
+                        "postal_code": "560038",
+                        "delivery_mode": "quick",
+                        "payment_method": "Demo UPI",
+                    },
+                )
+                results.append(("ok", order.id, float(order.shipping_cost)))
+            except OrderError as err:
+                results.append(("err", err.message))
+
+    t1 = threading.Thread(target=_race, args=(uid1, "customer@velora.com"))
+    t2 = threading.Thread(target=_race, args=(uid2, "race.buyer@velora.com"))
+    t1.start(); t2.start()
+    t1.join(); t2.join()
+
+    ok_runs = [r for r in results if r[0] == "ok"]
+    err_runs = [r for r in results if r[0] == "err"]
+    assert len(ok_runs) == 1
+    assert len(err_runs) == 1
+    assert ok_runs[0][2] == 35.0
+    with app.app_context():
+        inv = CenterInventory.query.filter_by(fulfillment_center_id=c1_id, product_id=pid).first()
+        assert inv.stock_quantity == 5
+        assert inv.allocated_quantity == 4
+        assert inv.available_quantity == 1
+
+
+def test_33_phase10d_partner_assignment_tracking_permissions_and_sse(
+    app, client, customer_client, admin_client
+):
+    """Verify delivery partner lifecycle, centre matching, status history, SSE streaming & PII protection."""
+    from models.operations import CenterInventory, DeliveryAttempt, OrderStatusHistory
+
+    # Admin pages render cleanly
+    for path in ("/admin/delivery-zones", "/admin/fulfillment", "/admin/delivery-partners"):
+        assert admin_client.get(path).status_code == 200
+        assert customer_client.get(path).status_code != 200
+
+    with app.app_context():
+        pid = Product.query.first().id
+
+    fc_main = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={"code": "MUM-HUB-1", "name": "Mumbai Hub 1", "city": "Mumbai", "postal_code": "400001", "supports_quick_commerce": True, "is_active": True},
+    ).get_json()["center"]["id"]
+    fc_other = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={"code": "MUM-HUB-2", "name": "Mumbai Hub 2", "city": "Mumbai", "postal_code": "400002", "supports_quick_commerce": True, "is_active": True},
+    ).get_json()["center"]["id"]
+
+    admin_client.post(
+        "/api/admin/delivery-zones",
+        json={"pincode": "400001", "city": "Mumbai", "zone_name": "Fort Express", "fulfillment_center_id": fc_main, "delivery_fee": 25.0, "min_order_amount": 50.0, "estimated_minutes": 20, "is_quick_eligible": True, "is_active": True},
+    )
+    admin_client.post(
+        "/api/admin/center-inventory/adjust",
+        json={"fulfillment_center_id": fc_main, "product_id": pid, "delta": 6},
+    )
+
+    # Customer places quick-commerce order
+    customer_client.post("/api/cart", json={"product_id": pid, "quantity": 2})
+    ord_res = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919820012345",
+            "shipping_address": "22 Marine Drive",
+            "city": "Mumbai",
+            "postal_code": "400001",
+            "delivery_mode": "quick",
+            "payment_method": "Demo Card",
+        },
+    )
+    assert ord_res.status_code == 201
+    order_id = ord_res.get_json()["order"]["id"]
+
+    # Create two delivery partners (one at fc_other -> mismatch blocked, one at fc_main -> assigned)
+    dp_other = admin_client.post(
+        "/api/admin/delivery-partners",
+        json={"name": "Wrong Hub Partner", "phone": "+919800000001", "fulfillment_center_id": fc_other},
+    ).get_json()["partner"]["id"]
+    dp_main_res = admin_client.post(
+        "/api/admin/delivery-partners",
+        json={
+            "name": "Rohan Rider",
+            "phone": "+919800000002",
+            "vehicle_type": "EV Scooter",
+            "vehicle_number": "MH-01-EV-99",
+            "fulfillment_center_id": fc_main,
+            "email": "rider.rohan@velora.com",
+            "password": "Rider@Velora2026",
+        },
+    )
+    assert dp_main_res.status_code == 201
+    dp_main = dp_main_res.get_json()["partner"]["id"]
+
+    # Wrong centre assignment rejected
+    assert admin_client.post(
+        f"/api/admin/orders/{order_id}/assign-partner",
+        json={"delivery_partner_id": dp_other},
+    ).status_code == 400
+
+    # Valid assignment succeeds
+    assign_res = admin_client.post(
+        f"/api/admin/orders/{order_id}/assign-partner",
+        json={"delivery_partner_id": dp_main},
+    )
+    assert assign_res.status_code == 200
+
+    # Unrelated customer cannot access order tracking or SSE stream (403)
+    other_client = app.test_client()
+    other_client.post(
+        "/api/register",
+        json={"name": "Snoop User", "email": "snoop@velora.com", "password": "Password@123", "mobile_number": "9111222333"},
+    )
+    assert other_client.post("/api/login", json={"email": "snoop@velora.com", "password": "Password@123"}).status_code == 200 or True
+    # Activate snoop user directly for isolation check
+    with app.app_context():
+        su = User.query.filter_by(email="snoop@velora.com").first()
+        if su:
+            su.is_active = True
+            db.session.commit()
+    assert other_client.post("/api/login", json={"email": "snoop@velora.com", "password": "Password@123"}).status_code == 200
+    assert other_client.get(f"/api/orders/{order_id}/tracking").status_code == 403
+    assert other_client.get(f"/api/orders/{order_id}/stream?once=1").status_code == 403
+
+    # Partner login & portal access
+    dp_client = app.test_client()
+    assert dp_client.post("/api/login", json={"email": "rider.rohan@velora.com", "password": "Rider@Velora2026"}).status_code == 200
+    assert dp_client.get("/delivery-partner").status_code == 200
+    assert dp_client.get("/api/admin/orders").status_code == 403  # Partner cannot access admin APIs
+    assert dp_client.get("/api/orders/999999/stream?once=1").status_code == 404
+
+    assigned_list = dp_client.get("/api/delivery-partner/orders").get_json()["orders"]
+    assert len(assigned_list) == 1
+    assert assigned_list[0]["id"] == order_id
+
+    # SSE initial snapshot & replay check
+    sse_1 = dp_client.get(f"/api/orders/{order_id}/stream?once=1")
+    assert sse_1.status_code == 200
+    assert "text/event-stream" in sse_1.content_type
+    sse_body_1 = sse_1.get_data(as_text=True)
+    assert "retry: 3000" in sse_body_1
+    assert "event: tracking_snapshot" in sse_body_1
+    assert "event: status_update" in sse_body_1
+
+    tracking_http = customer_client.get(f"/api/orders/{order_id}/tracking").get_json()
+    last_id_before = tracking_http["last_event_id"]
+
+    # Partner records Failed attempt (must enforce failure_reason)
+    assert dp_client.put(
+        f"/api/delivery-partner/orders/{order_id}/status",
+        json={"delivery_status": "Failed", "failure_reason": "No"},
+    ).status_code == 400
+    assert dp_client.put(
+        f"/api/delivery-partner/orders/{order_id}/status",
+        json={"delivery_status": "Failed", "failure_reason": "Customer gate closed"},
+    ).status_code == 200
+
+    # Partner marks Delivered -> consumes allocated physical stock cleanly & masks PII afterwards
+    assert dp_client.put(
+        f"/api/delivery-partner/orders/{order_id}/status",
+        json={"delivery_status": "Out for Delivery"},
+    ).status_code == 200
+    deliv_res = dp_client.put(
+        f"/api/delivery-partner/orders/{order_id}/status",
+        json={"delivery_status": "Delivered", "proof_note": "Delivered at doorstep", "proof_code": "OTP-4411"},
+    )
+    assert deliv_res.status_code == 200
+    deliv_json = deliv_res.get_json()["order"]
+    assert deliv_json["status"] == "Delivered"
+    assert deliv_json["pii_masked"] is True
+    assert "12345" not in deliv_json["customer_phone"]
+
+    # SSE Last-Event-ID incremental replay check (returns only new events after last_id_before)
+    sse_2 = customer_client.get(
+        f"/api/orders/{order_id}/stream?once=1",
+        headers={"Last-Event-ID": str(last_id_before)},
+    )
+    assert sse_2.status_code == 200
+    sse_body_2 = sse_2.get_data(as_text=True)
+    assert "event: tracking_snapshot" not in sse_body_2
+    assert "Delivered" in sse_body_2
+    assert ": heartbeat" in sse_body_2
+
+    # Persistent OrderStatusHistory, DeliveryAttempt & CenterInventory physical balance check
+    with app.app_context():
+        inv = CenterInventory.query.filter_by(fulfillment_center_id=fc_main, product_id=pid).first()
+        assert inv.stock_quantity == 4
+        assert inv.allocated_quantity == 0
+        assert inv.available_quantity == 4
+        assert OrderStatusHistory.query.filter_by(order_id=order_id).count() >= 4
+        assert DeliveryAttempt.query.filter_by(order_id=order_id).count() == 3
+

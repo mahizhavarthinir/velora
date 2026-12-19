@@ -243,11 +243,16 @@
     let activeCouponCode = "";
     let giftCardCredit = 0;
     let activeGiftCardCode = "";
+    let quickShippingOverride = null;
 
     function recalcCheckoutTotals() {
       if (!cartSummary) return;
       const subtotal = cartSummary.subtotal;
-      const shipping = cartSummary.shipping;
+      const modeEl = document.getElementById("chkDeliveryMode");
+      const shipping =
+        modeEl && modeEl.value === "quick" && quickShippingOverride !== null
+          ? quickShippingOverride
+          : cartSummary.shipping;
       let running = Math.max(0, subtotal + shipping - couponDiscount);
 
       const useLoyaltyEl = document.getElementById("chkUseLoyalty");
@@ -302,9 +307,55 @@
         document.getElementById("chkAddress").value = btn.dataset.street;
         document.getElementById("chkCity").value = btn.dataset.city;
         document.getElementById("chkPostal").value = btn.dataset.postal;
+        checkQuickCommerceServiceability();
         window.VeloraUI.toast("Delivery address filled.", "success");
       });
     });
+
+    async function checkQuickCommerceServiceability() {
+      const box = document.getElementById("chkServiceabilityBox");
+      const pinInput = document.getElementById("chkPostal");
+      const modeEl = document.getElementById("chkDeliveryMode");
+      if (!box || !pinInput || !modeEl) return;
+
+      const pin = pinInput.value.trim();
+      const requireQuick = modeEl.value === "quick";
+      if (!pin) {
+        quickShippingOverride = null;
+        box.style.background = "var(--surface-subtle)";
+        box.style.color = "var(--muted)";
+        box.textContent = "Enter your 6-digit Indian PIN code to check operational delivery availability.";
+        recalcCheckoutTotals();
+        return;
+      }
+
+      try {
+        const res = await fetch(
+          `/api/quick-commerce/serviceability?pincode=${encodeURIComponent(pin)}&require_quick=${requireQuick ? "1" : "0"}`
+        );
+        const data = await res.json();
+        if (!res.ok || !data.serviceable || (requireQuick && !data.min_order_met)) {
+          quickShippingOverride = null;
+          box.style.background = "#FFF0F0";
+          box.style.color = "var(--danger)";
+          box.innerHTML = `<strong>${requireQuick ? "Quick Commerce Unavailable:" : "Zone Notice:"}</strong> ${window.VeloraUI.escapeHtml(data.reason || data.error || "Not serviceable")}`;
+        } else {
+          quickShippingOverride = requireQuick ? Number(data.delivery_fee || 0) : null;
+          box.style.background = "#ECFDF5";
+          box.style.color = "#065F46";
+          const feeTxt = Number(data.delivery_fee || 0) === 0 ? "Free" : (window.VeloraCurrency ? window.VeloraCurrency.format(data.delivery_fee) : `₹${data.delivery_fee}`);
+          box.innerHTML = `<strong>${window.VeloraUI.escapeHtml(data.fulfillment_center.name)}</strong> (${window.VeloraUI.escapeHtml(data.zone.zone_name)}) &middot; ${window.VeloraUI.escapeHtml(data.eta_label)} &middot; Delivery Fee: <strong>${feeTxt}</strong>`;
+        }
+      } catch {
+        quickShippingOverride = null;
+      }
+      recalcCheckoutTotals();
+    }
+
+    const chkPostalEl = document.getElementById("chkPostal");
+    const chkModeEl = document.getElementById("chkDeliveryMode");
+    if (chkPostalEl) chkPostalEl.addEventListener("change", checkQuickCommerceServiceability);
+    if (chkModeEl) chkModeEl.addEventListener("change", checkQuickCommerceServiceability);
 
     try {
       const res = await fetch("/api/cart");
@@ -351,6 +402,7 @@
         }
       }
       recalcCheckoutTotals();
+      checkQuickCommerceServiceability();
       window.addEventListener("velora:currency-changed", () => {
         recalcCheckoutTotals();
         window.VeloraCurrency.refreshAllDomPrices();
@@ -458,6 +510,7 @@
         postal_code: document.getElementById("chkPostal").value.trim(),
         delivery_date: document.getElementById("chkDeliveryDate").value,
         delivery_slot: document.getElementById("chkDeliverySlot").value,
+        delivery_mode: document.getElementById("chkDeliveryMode") ? document.getElementById("chkDeliveryMode").value : "standard",
         payment_method: document.getElementById("chkPaymentMethod").value,
         coupon_code: activeCouponCode || document.getElementById("chkCouponCode").value.trim().toUpperCase(),
         gift_card_code: activeGiftCardCode || document.getElementById("chkGiftCardCode").value.trim().toUpperCase(),

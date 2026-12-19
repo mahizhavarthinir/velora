@@ -49,6 +49,30 @@ class Order(db.Model):
     razorpay_payment_id = db.Column(db.String(80), nullable=True, index=True)
     paid_at = db.Column(db.DateTime, nullable=True)
     cancellation_reason = db.Column(db.String(255), nullable=True)
+    fulfillment_center_id = db.Column(
+        db.Integer,
+        db.ForeignKey("fulfillment_centers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    delivery_zone_id = db.Column(
+        db.Integer,
+        db.ForeignKey("delivery_zones.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    delivery_partner_id = db.Column(
+        db.Integer,
+        db.ForeignKey("delivery_partners.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    is_quick_commerce = db.Column(db.Boolean, nullable=False, default=False)
+    delivery_status = db.Column(db.String(40), nullable=True)
+    assigned_at = db.Column(db.DateTime, nullable=True)
+    delivered_at = db.Column(db.DateTime, nullable=True)
+    delivery_proof_note = db.Column(db.String(255), nullable=True)
+    inventory_finalized = db.Column(db.Boolean, nullable=False, default=False)
     status = db.Column(db.String(30), nullable=False, default="Pending", index=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
@@ -78,6 +102,15 @@ class Order(db.Model):
         cascade="all, delete-orphan",
         order_by="OrderStatusHistory.created_at.asc()",
     )
+    delivery_attempts = db.relationship(
+        "DeliveryAttempt",
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="DeliveryAttempt.attempted_at.desc()",
+    )
+    fulfillment_center = db.relationship("FulfillmentCenter")
+    delivery_zone = db.relationship("DeliveryZone")
+    delivery_partner = db.relationship("DeliveryPartner")
 
     __table_args__ = (
         db.CheckConstraint("total_amount >= 0", name="ck_orders_total_nonneg"),
@@ -114,11 +147,23 @@ class Order(db.Model):
             "razorpay_payment_id": self.razorpay_payment_id or "",
             "paid_at": self.paid_at.isoformat() if self.paid_at else None,
             "cancellation_reason": self.cancellation_reason,
+            "fulfillment_center_id": self.fulfillment_center_id,
+            "fulfillment_center_name": self.fulfillment_center.name if self.fulfillment_center else "",
+            "delivery_zone_id": self.delivery_zone_id,
+            "delivery_partner_id": self.delivery_partner_id,
+            "delivery_partner": self.delivery_partner.to_dict(include_contact=False) if self.delivery_partner else None,
+            "is_quick_commerce": bool(self.is_quick_commerce),
+            "delivery_status": self.delivery_status or "",
+            "assigned_at": self.assigned_at.isoformat() if self.assigned_at else None,
+            "delivered_at": self.delivered_at.isoformat() if self.delivered_at else None,
+            "delivery_proof_note": self.delivery_proof_note or "",
             "status": self.status,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "items": [item.to_dict() for item in self.items],
             "item_count": sum(item.quantity for item in self.items),
             "return_requests": [r.to_dict() for r in self.return_requests],
+            "status_history": [h.to_dict() for h in self.status_history],
+            "delivery_attempts": [a.to_dict() for a in self.delivery_attempts],
         }
 
 

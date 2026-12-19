@@ -9,6 +9,15 @@ from models.order import Order, OrderItem, ORDER_STATUSES, PaymentTransaction
 from models.product import Product
 from models.user import User
 from services.otp_service import notify_order_sms_event
+from services.quick_commerce_service import (
+    _INVENTORY_LOCK,
+    QuickCommerceError,
+    allocate_center_stock_for_order,
+    check_cart_serviceability,
+    finalize_center_stock_on_delivery,
+    record_order_status_history,
+    release_center_stock_for_order,
+)
 
 
 class OrderError(Exception):
@@ -47,6 +56,9 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
     coupon_code = (shipping_data.get("coupon_code") or "").strip().upper() or None
     gift_card_code = (shipping_data.get("gift_card_code") or "").strip().upper() or None
     use_loyalty_points = bool(shipping_data.get("use_loyalty_points", False))
+    delivery_mode = (shipping_data.get("delivery_mode") or "standard").strip().lower()
+    if delivery_mode not in ("standard", "quick"):
+        delivery_mode = "standard"
 
     if not all(
         [customer_name, customer_email, customer_phone, shipping_address, city, postal_code]
@@ -72,7 +84,7 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
             raise OrderError("One of the products in your cart is no longer available.", 400)
         if cart_row.quantity <= 0:
             raise OrderError(f"Invalid quantity for '{product.name}'.", 400)
-        if product.stock < cart_row.quantity:
+        if delivery_mode != "quick" and product.stock < cart_row.quantity:
             raise OrderError(
                 f"Insufficient stock for '{product.name}'. Only {product.stock} left.",
                 400,
@@ -84,6 +96,26 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
     threshold = Decimal(str(current_app.config.get("FREE_SHIPPING_THRESHOLD", 999.00)))
     std_fee = Decimal(str(current_app.config.get("STANDARD_SHIPPING_FEE", 79.00)))
     shipping_cost = Decimal("0.00") if subtotal >= threshold else std_fee
+    fulfillment_center_id = None
+    delivery_zone_id = None
+    is_quick_commerce = False
+    estimated_delivery = delivery_date
+
+    if delivery_mode == "quick":
+        pin_to_check = postal_code or (user.delivery_pincode or "")
+        qc = check_cart_serviceability(pin_to_check, line_specs, require_quick=True)
+        if not qc["serviceable"]:
+            raise OrderError(qc["reason"], 400)
+        if not qc["min_order_met"]:
+            raise OrderError(qc["reason"], 400)
+        zone_info = qc["zone"]
+        center_info = qc["fulfillment_center"]
+        fulfillment_center_id = center_info["id"]
+        delivery_zone_id = zone_info["id"]
+        shipping_cost = Decimal(f"{float(qc['delivery_fee']):.2f}")
+        is_quick_commerce = True
+        estimated_delivery = qc["eta_label"]
+        delivery_slot = delivery_slot or qc["eta_label"]
 
     discount_amount = Decimal("0.00")
     applied_coupon = None
@@ -132,7 +164,11 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
         "postal_code": postal_code,
         "delivery_date": delivery_date,
         "delivery_slot": delivery_slot,
+        "estimated_delivery": estimated_delivery,
         "payment_method": payment_method,
+        "fulfillment_center_id": fulfillment_center_id,
+        "delivery_zone_id": delivery_zone_id,
+        "is_quick_commerce": is_quick_commerce,
         "line_specs": line_specs,
         "subtotal": subtotal,
         "shipping_cost": shipping_cost,
@@ -149,17 +185,27 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
 
 
 def _deduct_inventory_and_rewards(order: Order) -> None:
-    """Deduct stock, coupon usage, gift card balance, and loyalty points atomically once."""
-    for item in order.items:
-        if item.product_id:
-            product = db.session.get(Product, item.product_id)
-            if not product or product.stock < item.quantity:
-                avail = product.stock if product else 0
-                raise OrderError(
-                    f"Insufficient stock for '{item.product_name}' (Available: {avail}).",
-                    400,
-                )
-            product.stock -= item.quantity
+    """Deduct stock (global or centre-allocated), coupon usage, gift card balance, and loyalty points atomically once."""
+    if order.is_quick_commerce and order.fulfillment_center_id:
+        try:
+            allocate_center_stock_for_order(
+                order,
+                from_reservation=(order.payment_gateway == "razorpay"),
+                actor_user_id=order.user_id,
+            )
+        except QuickCommerceError as err:
+            raise OrderError(err.message, err.status_code)
+    else:
+        for item in order.items:
+            if item.product_id:
+                product = db.session.get(Product, item.product_id)
+                if not product or product.stock < item.quantity:
+                    avail = product.stock if product else 0
+                    raise OrderError(
+                        f"Insufficient stock for '{item.product_name}' (Available: {avail}).",
+                        400,
+                    )
+                product.stock -= item.quantity
 
     if order.coupon_code:
         coupon = Coupon.query.filter_by(code=order.coupon_code).first()
@@ -195,6 +241,7 @@ def finalize_verified_order_payment(
     _deduct_inventory_and_rewards(order)
 
     now = datetime.now(timezone.utc)
+    prev_status = order.status
     order.status = "Confirmed"
     order.payment_status = "Paid"
     order.payment_gateway = "razorpay"
@@ -202,6 +249,13 @@ def finalize_verified_order_payment(
     order.razorpay_order_id = tx.razorpay_order_id or order.razorpay_order_id
     order.razorpay_payment_id = tx.razorpay_payment_id or order.razorpay_payment_id
     order.paid_at = order.paid_at or now
+    record_order_status_history(
+        order,
+        prev_status,
+        "Confirmed",
+        note=f"Payment verified via {order.payment_method}",
+        changed_by_user_id=order.user_id,
+    )
 
     _notify(
         order.user_id,
@@ -224,89 +278,120 @@ def create_order_from_cart(user_id: int, shipping_data: dict) -> Order:
             403,
         )
 
-    snap = prepare_checkout_snapshot(user_id, shipping_data)
-    payment_method = snap["payment_method"]
-    if payment_method.lower() == "razorpay":
-        raise OrderError("Use the Razorpay payment endpoint to initiate online payments.", 400)
+    delivery_mode = (shipping_data.get("delivery_mode") or "standard").strip().lower()
+    if delivery_mode == "quick":
+        with _INVENTORY_LOCK:
+            return _create_order_from_cart_tx(user_id, shipping_data)
+    return _create_order_from_cart_tx(user_id, shipping_data)
 
-    order_number = generate_order_number()
-    while Order.query.filter_by(order_number=order_number).first() is not None:
+
+def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
+    try:
+        snap = prepare_checkout_snapshot(user_id, shipping_data)
+        payment_method = snap["payment_method"]
+        if payment_method.lower() == "razorpay":
+            raise OrderError("Use the Razorpay payment endpoint to initiate online payments.", 400)
+
         order_number = generate_order_number()
+        while Order.query.filter_by(order_number=order_number).first() is not None:
+            order_number = generate_order_number()
 
-    order = Order(
-        order_number=order_number,
-        user_id=user_id,
-        customer_name=snap["customer_name"],
-        customer_email=snap["customer_email"],
-        customer_phone=snap["customer_phone"],
-        subtotal_amount=snap["subtotal"],
-        shipping_cost=snap["shipping_cost"],
-        discount_amount=snap["discount_amount"],
-        coupon_code=snap["applied_coupon"].code if snap["applied_coupon"] else None,
-        gift_card_code=snap["applied_gift_card"].code if snap["applied_gift_card"] else None,
-        gift_card_amount=snap["gift_card_amount"],
-        loyalty_points_used=snap["loyalty_points_used"],
-        loyalty_discount=snap["loyalty_discount"],
-        loyalty_points_earned=snap["points_earned"],
-        total_amount=snap["total_amount"],
-        shipping_address=snap["shipping_address"],
-        city=snap["city"],
-        postal_code=snap["postal_code"],
-        delivery_date=snap["delivery_date"],
-        delivery_slot=snap["delivery_slot"],
-        estimated_delivery=snap["delivery_date"],
-        payment_method=payment_method,
-        payment_status="Demo Paid",
-        payment_gateway="demo",
-        status="Pending",
-    )
-    db.session.add(order)
-    db.session.flush()
-
-    for product, qty, unit_price, variant in snap["line_specs"]:
-        db.session.add(
-            OrderItem(
-                order_id=order.id,
-                product_id=product.id,
-                product_name=product.name,
-                product_image=product.image,
-                selected_variant=variant or "Standard",
-                quantity=qty,
-                price=unit_price,
-            )
+        order = Order(
+            order_number=order_number,
+            user_id=user_id,
+            customer_name=snap["customer_name"],
+            customer_email=snap["customer_email"],
+            customer_phone=snap["customer_phone"],
+            subtotal_amount=snap["subtotal"],
+            shipping_cost=snap["shipping_cost"],
+            discount_amount=snap["discount_amount"],
+            coupon_code=snap["applied_coupon"].code if snap["applied_coupon"] else None,
+            gift_card_code=snap["applied_gift_card"].code if snap["applied_gift_card"] else None,
+            gift_card_amount=snap["gift_card_amount"],
+            loyalty_points_used=snap["loyalty_points_used"],
+            loyalty_discount=snap["loyalty_discount"],
+            loyalty_points_earned=snap["points_earned"],
+            total_amount=snap["total_amount"],
+            shipping_address=snap["shipping_address"],
+            city=snap["city"],
+            postal_code=snap["postal_code"],
+            delivery_date=snap["delivery_date"],
+            delivery_slot=snap["delivery_slot"],
+            estimated_delivery=snap["estimated_delivery"],
+            fulfillment_center_id=snap["fulfillment_center_id"],
+            delivery_zone_id=snap["delivery_zone_id"],
+            is_quick_commerce=snap["is_quick_commerce"],
+            payment_method=payment_method,
+            payment_status="Demo Paid",
+            payment_gateway="demo",
+            status="Pending",
         )
-    db.session.flush()
+        db.session.add(order)
+        db.session.flush()
 
-    _deduct_inventory_and_rewards(order)
+        for product, qty, unit_price, variant in snap["line_specs"]:
+            db.session.add(
+                OrderItem(
+                    order_id=order.id,
+                    product_id=product.id,
+                    product_name=product.name,
+                    product_image=product.image,
+                    selected_variant=variant or "Standard",
+                    quantity=qty,
+                    price=unit_price,
+                )
+            )
+        db.session.flush()
 
-    demo_tx = PaymentTransaction(
-        order_id=order.id,
-        user_id=user_id,
-        gateway="demo",
-        currency="INR",
-        amount=snap["total_amount"],
-        amount_paise=snap["amount_paise"],
-        method=payment_method.lower().replace(" ", "_"),
-        status="demo_paid",
-        signature_verified=False,
-    )
-    db.session.add(demo_tx)
+        _deduct_inventory_and_rewards(order)
+        record_order_status_history(
+            order,
+            None,
+            "Pending",
+            note=(
+                "Quick-commerce order placed & centre stock allocated"
+                if order.is_quick_commerce
+                else "Order placed (Demo Checkout)"
+            ),
+            changed_by_user_id=user_id,
+        )
 
-    _notify(
-        user_id,
-        f"Order {order.order_number} Confirmed!",
-        f"Your order (₹{float(snap['total_amount']):,.0f}) is placed. You earned +{snap['points_earned']} loyalty points.",
-        "/orders",
-    )
-    db.session.commit()
+        demo_tx = PaymentTransaction(
+            order_id=order.id,
+            user_id=user_id,
+            gateway="demo",
+            currency="INR",
+            amount=snap["total_amount"],
+            amount_paise=snap["amount_paise"],
+            method=payment_method.lower().replace(" ", "_"),
+            status="demo_paid",
+            signature_verified=False,
+        )
+        db.session.add(demo_tx)
+
+        _notify(
+            user_id,
+            f"Order {order.order_number} Confirmed!",
+            f"Your order (₹{float(snap['total_amount']):,.0f}) is placed. You earned +{snap['points_earned']} loyalty points.",
+            "/orders",
+        )
+        db.session.commit()
+    except OrderError:
+        db.session.rollback()
+        raise
 
     notify_order_sms_event(order, "order_confirmed")
     notify_order_sms_event(order, "payment_confirmed")
     return order
 
 
-def update_order_status(order_id: int, new_status: str) -> Order:
-    """Validate and update an order's status, restoring stock if cancelled."""
+def update_order_status(
+    order_id: int,
+    new_status: str,
+    note: str = "",
+    actor_user_id: int | None = None,
+) -> Order:
+    """Validate and update an order's status, managing global/centre stock and audit timeline."""
     if new_status not in ORDER_STATUSES:
         raise OrderError(
             f"Invalid status '{new_status}'. Allowed: {', '.join(ORDER_STATUSES)}.",
@@ -323,11 +408,16 @@ def update_order_status(order_id: int, new_status: str) -> Order:
 
     if new_status == "Cancelled" and previous_status != "Cancelled":
         if order.payment_status in ("Paid", "Demo Paid", "Refunded"):
-            for item in order.items:
-                if item.product_id:
-                    product = db.session.get(Product, item.product_id)
-                    if product:
-                        product.stock += item.quantity
+            if order.is_quick_commerce and order.fulfillment_center_id:
+                release_center_stock_for_order(
+                    order, from_reservation=False, actor_user_id=actor_user_id or order.user_id
+                )
+            else:
+                for item in order.items:
+                    if item.product_id:
+                        product = db.session.get(Product, item.product_id)
+                        if product:
+                            product.stock += item.quantity
             user = db.session.get(User, order.user_id)
             if user:
                 user.loyalty_points = max(
@@ -337,18 +427,40 @@ def update_order_status(order_id: int, new_status: str) -> Order:
                     + (order.loyalty_points_used or 0),
                 )
     elif previous_status == "Cancelled" and new_status != "Cancelled":
-        for item in order.items:
-            if item.product_id:
-                product = db.session.get(Product, item.product_id)
-                if product:
-                    if product.stock < item.quantity:
-                        raise OrderError(
-                            f"Cannot reactivate order: insufficient stock for '{product.name}'.",
-                            400,
-                        )
-                    product.stock -= item.quantity
+        if order.is_quick_commerce and order.fulfillment_center_id:
+            try:
+                allocate_center_stock_for_order(
+                    order, from_reservation=False, actor_user_id=actor_user_id or order.user_id
+                )
+            except QuickCommerceError as err:
+                raise OrderError(err.message, err.status_code)
+        else:
+            for item in order.items:
+                if item.product_id:
+                    product = db.session.get(Product, item.product_id)
+                    if product:
+                        if product.stock < item.quantity:
+                            raise OrderError(
+                                f"Cannot reactivate order: insufficient stock for '{product.name}'.",
+                                400,
+                            )
+                        product.stock -= item.quantity
 
     order.status = new_status
+    if new_status == "Delivered":
+        order.delivered_at = order.delivered_at or datetime.now(timezone.utc)
+        order.delivery_status = "Delivered"
+        finalize_center_stock_on_delivery(order, actor_user_id=actor_user_id or order.user_id)
+    elif new_status == "Out for Delivery":
+        order.delivery_status = "Out for Delivery"
+
+    record_order_status_history(
+        order,
+        previous_status,
+        new_status,
+        note=note or (order.cancellation_reason if new_status == "Cancelled" else f"Order status updated to {new_status}"),
+        changed_by_user_id=actor_user_id,
+    )
     _notify(
         order.user_id,
         f"Order {order.order_number} Updated",

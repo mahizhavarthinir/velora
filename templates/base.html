@@ -154,6 +154,8 @@
               <a href="{{ url_for('features.gift_cards_page') }}" class="account-dropdown__link">Gift Cards</a>
               {% if current_user.role == 'admin' %}
               <a href="{{ url_for('admin.dashboard_page') }}" class="account-dropdown__link">Admin Dashboard</a>
+              {% elif current_user.role == 'delivery_partner' %}
+              <a href="{{ url_for('operations.delivery_partner_page') }}" class="account-dropdown__link">Delivery Partner Portal</a>
               {% endif %}
               <button type="button" class="account-dropdown__link account-dropdown__link--danger" id="logoutBtn">Sign Out</button>
               {% else %}

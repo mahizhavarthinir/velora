@@ -59,6 +59,7 @@ def create_app(config_name: str | None = None) -> Flask:
     from routes.orders import orders_bp
     from routes.admin import admin_bp
     from routes.features import features_bp
+    from routes.operations import operations_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(products_bp)
@@ -66,6 +67,7 @@ def create_app(config_name: str | None = None) -> Flask:
     app.register_blueprint(orders_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(features_bp)
+    app.register_blueprint(operations_bp)
 
     @app.before_request
     def enforce_csrf_protection():

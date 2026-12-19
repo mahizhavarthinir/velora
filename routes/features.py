@@ -16,6 +16,11 @@ from models.extras import (
 from models.operations import DeliveryZone, NewsletterSubscriber
 from models.product import Product
 from services.auth_service import get_current_user, login_required
+from services.quick_commerce_service import (
+    INDIAN_PIN_REGEX,
+    check_cart_serviceability,
+    resolve_zone_and_center,
+)
 from services.currency_service import (
     get_active_currency,
     get_inr_to_usd_info,
@@ -51,25 +56,24 @@ def api_currency():
     ), 200
 
 
-INDIAN_PIN_REGEX = re.compile(r"^[1-9]\d{5}$")
-
-
 @features_bp.route("/api/location/pincode", methods=["GET", "POST"])
 def api_location_pincode():
-    """Validate Indian 6-digit PIN code (100000-999999) and persist to session & authenticated user."""
+    """Validate Indian 6-digit PIN code (100000-999999) and check active operational zones."""
     user = get_current_user()
     if request.method == "GET":
         saved_pin = session.get("delivery_pincode") or (user.delivery_pincode if user and user.delivery_pincode else "")
-        zone = (
-            DeliveryZone.query.filter_by(pincode=saved_pin, is_active=True).first()
-            if saved_pin
-            else None
-        )
+        resolved = resolve_zone_and_center(saved_pin) if saved_pin else {"serviceable": False, "zone": None, "fulfillment_center": None, "reason": ""}
+        zone = resolved.get("zone")
+        center = resolved.get("fulfillment_center")
         return jsonify(
             {
                 "pincode": saved_pin,
+                "serviceable": bool(resolved.get("serviceable")),
                 "zone_configured": zone is not None,
                 "zone": zone.to_dict() if zone else None,
+                "fulfillment_center": center.to_dict() if center else None,
+                "eta_label": resolved.get("eta_label", ""),
+                "reason": resolved.get("reason", ""),
             }
         ), 200
 
@@ -81,7 +85,7 @@ def api_location_pincode():
         if user:
             user.delivery_pincode = None
             db.session.commit()
-        return jsonify({"pincode": "", "zone_configured": False, "zone": None, "message": "Delivery PIN cleared."}), 200
+        return jsonify({"pincode": "", "serviceable": False, "zone_configured": False, "zone": None, "message": "Delivery PIN cleared."}), 200
 
     if not INDIAN_PIN_REGEX.match(raw_pin):
         return jsonify(
@@ -96,12 +100,18 @@ def api_location_pincode():
         user.delivery_pincode = raw_pin
         db.session.commit()
 
-    zone = DeliveryZone.query.filter_by(pincode=raw_pin, is_active=True).first()
+    resolved = resolve_zone_and_center(raw_pin)
+    zone = resolved.get("zone")
+    center = resolved.get("fulfillment_center")
     return jsonify(
         {
             "pincode": raw_pin,
+            "serviceable": bool(resolved.get("serviceable")),
             "zone_configured": zone is not None,
             "zone": zone.to_dict() if zone else None,
+            "fulfillment_center": center.to_dict() if center else None,
+            "eta_label": resolved.get("eta_label", ""),
+            "reason": resolved.get("reason", ""),
             "message": f"Delivery PIN updated to {raw_pin}.",
         }
     ), 200
@@ -282,7 +292,7 @@ def api_compare_products():
     return jsonify({"products": [prod_map[i] for i in ids if i in prod_map]}), 200
 
 
-# ----------------- PIN Code Delivery Checker -----------------
+# ----------------- PIN Code Delivery Checker (Strict Zone Lookup) -----------------
 @features_bp.route("/api/delivery/check", methods=["GET"])
 def api_check_delivery():
     pin = (request.args.get("pincode") or "").strip()
@@ -294,24 +304,63 @@ def api_check_delivery():
             }
         ), 400
 
-    # Deterministic serviceability simulation based on PIN prefix
-    digits = "".join(ch for ch in pin if ch.isdigit())
-    express = len(digits) >= 5 and int(digits[-1]) % 2 == 0
-    today = datetime.now(timezone.utc)
-    eta_days = 2 if express else 4
-    eta_date = (today + timedelta(days=eta_days)).strftime("%a, %b %d")
+    require_quick = str(request.args.get("quick") or "0").lower() in ("1", "true", "yes")
+    product_id_raw = request.args.get("product_id")
+    line_specs = []
+    if product_id_raw and str(product_id_raw).isdigit():
+        prod = db.session.get(Product, int(product_id_raw))
+        if prod:
+            qty = max(1, int(request.args.get("quantity") or 1))
+            line_specs.append((prod, qty))
+
+    if line_specs:
+        result = check_cart_serviceability(pin, line_specs, require_quick=require_quick)
+        return jsonify(
+            {
+                "serviceable": bool(result["serviceable"]),
+                "pincode": pin,
+                "express_available": bool(result["zone"] and result["zone"].get("is_quick_eligible")),
+                "zone": result["zone"],
+                "fulfillment_center": result["fulfillment_center"],
+                "estimated_date": result.get("eta_label", ""),
+                "delivery_fee": result.get("delivery_fee", 0.0),
+                "min_order_amount": result.get("min_order_amount", 0.0),
+                "message": result["reason"],
+                "slots": [
+                    "Morning (9 AM - 12 PM)",
+                    "Afternoon (12 PM - 4 PM)",
+                    "Evening (5 PM - 8 PM)",
+                ],
+            }
+        ), 200
+
+    resolved = resolve_zone_and_center(pin, require_quick=require_quick)
+    zone = resolved.get("zone")
+    center = resolved.get("fulfillment_center")
+    if not resolved["serviceable"] or not zone or not center:
+        return jsonify(
+            {
+                "serviceable": False,
+                "pincode": pin,
+                "express_available": False,
+                "zone": None,
+                "fulfillment_center": None,
+                "message": resolved["reason"],
+                "slots": [],
+            }
+        ), 200
 
     return jsonify(
         {
             "serviceable": True,
             "pincode": pin,
-            "express_available": express,
-            "estimated_date": eta_date,
-            "message": (
-                f"Express delivery available by {eta_date} (Free over ₹999)"
-                if express
-                else f"Standard doorstep delivery by {eta_date}"
-            ),
+            "express_available": bool(zone.is_quick_eligible),
+            "zone": zone.to_dict(),
+            "fulfillment_center": center.to_dict(),
+            "estimated_date": resolved.get("eta_label", ""),
+            "delivery_fee": float(zone.delivery_fee or 0),
+            "min_order_amount": float(zone.min_order_amount or 0),
+            "message": resolved.get("eta_label") or resolved["reason"],
             "slots": [
                 "Morning (9 AM - 12 PM)",
                 "Afternoon (12 PM - 4 PM)",

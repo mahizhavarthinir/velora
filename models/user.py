@@ -52,7 +52,10 @@ class User(db.Model):
     )
 
     __table_args__ = (
-        db.CheckConstraint("role IN ('customer', 'admin')", name="ck_users_role"),
+        db.CheckConstraint(
+            "role IN ('customer', 'admin', 'delivery_partner')",
+            name="ck_users_role",
+        ),
     )
 
     def set_password(self, raw_password: str) -> None:

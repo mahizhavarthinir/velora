@@ -1,0 +1,104 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Delivery Zones — VELORA Admin{% endblock %}
+{% block page_heading %}Delivery Zones &amp; Quick Commerce Rules{% endblock %}
+
+{% block admin_content %}
+<div class="stat-grid" style="margin-bottom:20px;">
+  <div class="stat-card">
+    <span class="stat-card__label">Configured Zones</span>
+    <div class="stat-card__value" id="zoneStatTotal">0</div>
+  </div>
+  <div class="stat-card">
+    <span class="stat-card__label">Active Zones</span>
+    <div class="stat-card__value" id="zoneStatActive">0</div>
+  </div>
+  <div class="stat-card">
+    <span class="stat-card__label">Quick-Commerce Eligible</span>
+    <div class="stat-card__value" id="zoneStatQuick">0</div>
+  </div>
+</div>
+
+<div class="card-panel" style="margin-bottom:24px;">
+  <h2 style="font-size:1.1rem; margin-bottom:14px;">Create / Edit Delivery Zone</h2>
+  <form id="deliveryZoneForm" class="admin-form-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
+    <input type="hidden" id="dzId">
+    <div>
+      <label class="form-label" for="dzPincode">Indian PIN Code *</label>
+      <input type="text" id="dzPincode" class="input" maxlength="6" pattern="[1-9][0-9]{5}" placeholder="560001" required>
+    </div>
+    <div>
+      <label class="form-label" for="dzCity">City *</label>
+      <input type="text" id="dzCity" class="input" placeholder="Bengaluru" required>
+    </div>
+    <div>
+      <label class="form-label" for="dzZoneName">Zone Name *</label>
+      <input type="text" id="dzZoneName" class="input" placeholder="Indiranagar Hub" required>
+    </div>
+    <div>
+      <label class="form-label" for="dzCenterId">Fulfilment Centre</label>
+      <select id="dzCenterId" class="select">
+        <option value="">Select Centre</option>
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="dzFee">Delivery Fee (&#8377;)</label>
+      <input type="number" id="dzFee" class="input" min="0" step="0.01" value="29">
+    </div>
+    <div>
+      <label class="form-label" for="dzMinOrder">Min Order (&#8377;)</label>
+      <input type="number" id="dzMinOrder" class="input" min="0" step="0.01" value="199">
+    </div>
+    <div>
+      <label class="form-label" for="dzFreeThresh">Free Delivery Over (&#8377;)</label>
+      <input type="number" id="dzFreeThresh" class="input" min="0" step="0.01" placeholder="Optional">
+    </div>
+    <div>
+      <label class="form-label" for="dzEstMins">Est. Quick Mins</label>
+      <input type="number" id="dzEstMins" class="input" min="10" placeholder="e.g. 25">
+    </div>
+    <div>
+      <label class="form-label" for="dzEstDays">Est. Std Days</label>
+      <input type="number" id="dzEstDays" class="input" min="1" value="2">
+    </div>
+    <div>
+      <label class="form-label" for="dzNotes">Serviceability Notes</label>
+      <input type="text" id="dzNotes" class="input" placeholder="Operational cutoff notes">
+    </div>
+    <div style="display:flex; align-items:center; gap:14px; grid-column:span 2; flex-wrap:wrap;">
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+        <input type="checkbox" id="dzQuickEligible"> Quick Commerce Eligible
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+        <input type="checkbox" id="dzIsActive" checked> Zone Active
+      </label>
+      <button type="submit" class="btn btn--primary btn--sm" id="dzSubmitBtn">Save Delivery Zone</button>
+      <button type="button" class="btn btn--outline btn--sm" id="dzResetBtn">Reset</button>
+    </div>
+  </form>
+</div>
+
+<div class="table-card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>PIN Code</th>
+          <th>Zone &amp; City</th>
+          <th>Fulfilment Centre</th>
+          <th>Fee / Min Order</th>
+          <th>ETA Window</th>
+          <th>Flags</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="deliveryZonesBody">
+        <tr><td colspan="7" style="color:var(--muted);">Loading delivery zones...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/operations_admin.js') }}"></script>
+{% endblock %}

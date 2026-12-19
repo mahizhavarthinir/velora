@@ -517,10 +517,10 @@
     if (pinBtn && pinInput && pinResult) {
       pinBtn.addEventListener("click", async () => {
         const pin = pinInput.value.trim();
-        const res = await fetch(`/api/delivery/check?pincode=${encodeURIComponent(pin)}`);
+        const res = await fetch(`/api/delivery/check?pincode=${encodeURIComponent(pin)}${detailEl?.dataset?.productId ? `&product_id=${encodeURIComponent(detailEl.dataset.productId)}` : ""}`);
         const data = await res.json();
-        if (!res.ok) {
-          pinResult.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
+        if (!res.ok || !data.serviceable) {
+          pinResult.innerHTML = `<span style="color:var(--danger); font-weight:600;">&#10007; ${window.VeloraUI.escapeHtml(data.error || data.message || "Unavailable at this PIN.")}</span>`;
           return;
         }
         pinResult.innerHTML = `<span style="color:var(--success); font-weight:600;">&#10003; ${window.VeloraUI.escapeHtml(data.message)}</span>`;

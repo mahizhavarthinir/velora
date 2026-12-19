@@ -103,6 +103,16 @@ def apply_security_headers(response):
     return response
 
 
+def validate_password_strength(password: str) -> tuple[bool, str]:
+    """Ensure password meets baseline length and character diversity requirements."""
+    pw = str(password or "")
+    if len(pw) < 8:
+        return False, "Password must be at least 8 characters long."
+    if not any(ch.isalpha() for ch in pw) or not any(ch.isdigit() for ch in pw):
+        return False, "Password must include at least one letter and one number."
+    return True, ""
+
+
 def validate_image_upload(file_storage) -> tuple[bool, str, bytes]:
     """Verify uploaded file is a genuine decoded image (PNG/JPEG/WEBP/GIF) within size bounds."""
     raw = file_storage.read()

@@ -102,7 +102,19 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="chkPostal">PIN / Postal Code</label>
-          <input type="text" id="chkPostal" class="input" placeholder="10013" required>
+          <input type="text" id="chkPostal" class="input" value="{{ delivery_pincode or '' }}" maxlength="6" placeholder="e.g. 560001" required>
+        </div>
+      </div>
+
+      <!-- Delivery Speed / Quick Commerce Mode -->
+      <div class="form-group" style="margin-top:8px;">
+        <label class="form-label" for="chkDeliveryMode">Fulfilment &amp; Delivery Mode</label>
+        <select id="chkDeliveryMode" class="select">
+          <option value="standard" selected>Standard Nationwide Delivery</option>
+          <option value="quick">Quick Commerce / Local Centre Express (Zone &amp; Centre Stock Verified)</option>
+        </select>
+        <div id="chkServiceabilityBox" style="margin-top:10px; padding:12px 14px; border-radius:var(--radius-sm); background:var(--surface-subtle); font-size:0.84rem; color:var(--muted);">
+          Enter your 6-digit Indian PIN code above to check operational delivery zones &amp; local centre availability.
         </div>
       </div>
 

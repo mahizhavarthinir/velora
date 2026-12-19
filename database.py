@@ -77,6 +77,34 @@ def _apply_incremental_migrations() -> None:
             ("razorpay_payment_id", "VARCHAR(80) NULL"),
             ("paid_at", "DATETIME NULL"),
             ("cancellation_reason", "VARCHAR(255) NULL"),
+            ("fulfillment_center_id", "INT NULL"),
+            ("delivery_zone_id", "INT NULL"),
+            ("delivery_partner_id", "INT NULL"),
+            ("is_quick_commerce", bool_default_false),
+            ("delivery_status", "VARCHAR(40) NULL"),
+            ("assigned_at", "DATETIME NULL"),
+            ("delivered_at", "DATETIME NULL"),
+            ("delivery_proof_note", "VARCHAR(255) NULL"),
+            ("inventory_finalized", bool_default_false),
+        ],
+        "fulfillment_centers": [
+            ("address", "TEXT NULL"),
+            ("contact_phone", "VARCHAR(40) NULL"),
+            ("contact_email", "VARCHAR(180) NULL"),
+            ("operating_hours", "VARCHAR(120) NOT NULL DEFAULT '07:00 - 22:00'"),
+        ],
+        "delivery_zones": [
+            ("serviceability_notes", "VARCHAR(255) NULL"),
+            ("cut_off_hour", "INT NOT NULL DEFAULT 21"),
+            ("updated_at", "DATETIME NULL"),
+        ],
+        "center_inventory": [
+            ("allocated_quantity", "INT NOT NULL DEFAULT 0"),
+        ],
+        "delivery_partners": [
+            ("user_id", "INT NULL"),
+            ("vehicle_number", "VARCHAR(40) NULL"),
+            ("updated_at", "DATETIME NULL"),
         ],
         "order_items": [
             ("selected_variant", "VARCHAR(120) NULL"),
@@ -134,6 +162,21 @@ def _apply_incremental_migrations() -> None:
                             "FOREIGN KEY (`supplier_id`) REFERENCES `suppliers`(`id`) ON DELETE SET NULL"
                         )
                     )
+        if dialect == "mysql" and "users" in existing_tables:
+            chk_row = conn.execute(
+                text(
+                    "SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_users_role'"
+                )
+            ).fetchone()
+            if chk_row and "delivery_partner" not in (chk_row[0] or ""):
+                conn.execute(text("ALTER TABLE `users` DROP CHECK `ck_users_role`"))
+                conn.execute(
+                    text(
+                        "ALTER TABLE `users` ADD CONSTRAINT `ck_users_role` "
+                        "CHECK (`role` IN ('customer', 'admin', 'delivery_partner'))"
+                    )
+                )
 
 
 def init_db_and_seed() -> None:
@@ -141,6 +184,7 @@ def init_db_and_seed() -> None:
     from models.operations import (  # noqa: F401
         Banner,
         CenterInventory,
+        DeliveryAttempt,
         DeliveryPartner,
         DeliveryZone,
         FulfillmentCenter,

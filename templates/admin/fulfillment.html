@@ -1,0 +1,162 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Centres &amp; Inventory — VELORA Admin{% endblock %}
+{% block page_heading %}Fulfilment Centres, Centre Inventory &amp; Stock Movements{% endblock %}
+
+{% block admin_content %}
+<div class="card-panel" style="margin-bottom:24px;">
+  <h2 style="font-size:1.1rem; margin-bottom:14px;">Create / Edit Fulfilment Centre</h2>
+  <form id="fulfillmentCenterForm" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
+    <input type="hidden" id="fcId">
+    <div>
+      <label class="form-label" for="fcCode">Centre Code *</label>
+      <input type="text" id="fcCode" class="input" placeholder="BLR-HUB-01" required>
+    </div>
+    <div>
+      <label class="form-label" for="fcName">Centre Name *</label>
+      <input type="text" id="fcName" class="input" placeholder="Bengaluru Indiranagar Hub" required>
+    </div>
+    <div>
+      <label class="form-label" for="fcCity">City *</label>
+      <input type="text" id="fcCity" class="input" placeholder="Bengaluru" required>
+    </div>
+    <div>
+      <label class="form-label" for="fcState">State</label>
+      <input type="text" id="fcState" class="input" placeholder="Karnataka">
+    </div>
+    <div>
+      <label class="form-label" for="fcPostal">PIN Code *</label>
+      <input type="text" id="fcPostal" class="input" maxlength="6" pattern="[1-9][0-9]{5}" placeholder="560038" required>
+    </div>
+    <div>
+      <label class="form-label" for="fcPhone">Contact Phone</label>
+      <input type="text" id="fcPhone" class="input" placeholder="+91 80 4000 1000">
+    </div>
+    <div>
+      <label class="form-label" for="fcHours">Operating Hours</label>
+      <input type="text" id="fcHours" class="input" value="07:00 - 22:00">
+    </div>
+    <div>
+      <label class="form-label" for="fcAddress">Street Address</label>
+      <input type="text" id="fcAddress" class="input" placeholder="100 Feet Road, Indiranagar">
+    </div>
+    <div style="display:flex; align-items:center; gap:14px; grid-column:span 2; flex-wrap:wrap;">
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+        <input type="checkbox" id="fcQuickCommerce"> Supports Quick Commerce
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+        <input type="checkbox" id="fcIsActive" checked> Centre Active
+      </label>
+      <button type="submit" class="btn btn--primary btn--sm">Save Fulfilment Centre</button>
+      <button type="button" class="btn btn--outline btn--sm" id="fcResetBtn">Reset</button>
+    </div>
+  </form>
+</div>
+
+<div class="table-card" style="margin-bottom:24px;">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Code</th>
+          <th>Centre</th>
+          <th>PIN &amp; Hours</th>
+          <th>Contact</th>
+          <th>Status</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="centersTableBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading centres...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:18px; margin-bottom:24px;">
+  <div class="card-panel">
+    <h3 style="font-size:1.05rem; margin-bottom:12px;">Adjust Centre Inventory</h3>
+    <form id="centerAdjustForm" style="display:grid; gap:10px;">
+      <select id="adjCenterId" class="select" required></select>
+      <input type="number" id="adjProductId" class="input" placeholder="Product ID (e.g. 1)" min="1" required>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="number" id="adjDelta" class="input" placeholder="Delta (+/- qty)" required>
+        <input type="number" id="adjReorder" class="input" placeholder="Reorder level (5)" min="0">
+      </div>
+      <input type="text" id="adjNotes" class="input" placeholder="Reason / Restock reference">
+      <button type="submit" class="btn btn--primary btn--sm">Apply Stock Adjustment</button>
+    </form>
+  </div>
+
+  <div class="card-panel">
+    <h3 style="font-size:1.05rem; margin-bottom:12px;">Transfer Stock Between Centres</h3>
+    <form id="centerTransferForm" style="display:grid; gap:10px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <select id="trFromCenterId" class="select" required></select>
+        <select id="trToCenterId" class="select" required></select>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="number" id="trProductId" class="input" placeholder="Product ID" min="1" required>
+        <input type="number" id="trQty" class="input" placeholder="Quantity" min="1" required>
+      </div>
+      <input type="text" id="trNotes" class="input" placeholder="Transfer manifest note">
+      <button type="submit" class="btn btn--dark btn--sm">Transfer Stock</button>
+    </form>
+  </div>
+</div>
+
+<div class="table-card" style="margin-bottom:24px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; padding:14px 16px; border-bottom:1px solid var(--border); flex-wrap:wrap; gap:10px;">
+    <strong>Centre Inventory Stock Levels</strong>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <label style="font-size:0.84rem; display:flex; align-items:center; gap:4px;">
+        <input type="checkbox" id="invLowOnlyFilter"> Low Stock Only
+      </label>
+      <select id="invCenterFilter" class="select" style="width:190px;"></select>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Centre</th>
+          <th>Product</th>
+          <th>Physical</th>
+          <th>Reserved</th>
+          <th>Allocated</th>
+          <th>Available</th>
+          <th>Alert</th>
+        </tr>
+      </thead>
+      <tbody id="centerInventoryBody">
+        <tr><td colspan="7" style="color:var(--muted);">No centre inventory allocated yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="table-card">
+  <div style="padding:14px 16px; border-bottom:1px solid var(--border);"><strong>Recent Stock Movements</strong></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Centre</th>
+          <th>Product</th>
+          <th>Type</th>
+          <th>Delta</th>
+          <th>Avail After</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody id="stockMovementsBody">
+        <tr><td colspan="7" style="color:var(--muted);">No stock movements recorded yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/operations_admin.js') }}"></script>
+{% endblock %}

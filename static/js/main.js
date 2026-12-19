@@ -623,7 +623,8 @@
           if (pinLabel) pinLabel.textContent = saved ? `Deliver to ${saved}` : "Set Delivery PIN";
           pinPopover.classList.remove("is-open");
           pinBtn.setAttribute("aria-expanded", "false");
-          toast(data.message || "Delivery PIN saved.", "success");
+          const suffix = saved ? (data.serviceable ? ` (${data.eta_label || "Serviceable"})` : ` — ${data.reason || "No zone configured"}`) : "";
+          toast((data.message || "Delivery PIN saved.") + suffix, saved && !data.serviceable ? "default" : "success");
         } catch {
           if (pinErr) {
             pinErr.textContent = "Unable to save PIN right now.";

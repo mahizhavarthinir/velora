@@ -1,7 +1,10 @@
+import json
+import time
 from datetime import datetime, timedelta, timezone
-from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, stream_with_context, url_for
 from database import db
 from models.extras import Address, Notification, ReturnRequest
+from models.operations import OrderStatusHistory
 from models.order import Order
 from services.auth_service import admin_required, get_current_user, login_required
 from services.invoice_service import generate_order_invoice_pdf
@@ -11,6 +14,7 @@ from services.order_service import (
     create_order_from_cart,
     update_order_status,
 )
+from services.quick_commerce_service import can_user_view_order
 from services.razorpay_service import (
     create_razorpay_order_for_cart,
     get_razorpay_config,
@@ -108,10 +112,185 @@ def api_get_order(order_id: int):
     if not order:
         return jsonify({"error": "Order not found."}), 404
 
-    if order.user_id != user.id and user.role != "admin":
+    if not can_user_view_order(user, order):
         return jsonify({"error": "You are not authorized to view this order."}), 403
 
     return jsonify({"order": order.to_dict()}), 200
+
+
+@orders_bp.route("/api/orders/<int:order_id>/tracking", methods=["GET"])
+@login_required
+def api_get_order_tracking(order_id: int):
+    """Authenticated HTTP fallback returning persistent OrderStatusHistory and delivery metadata."""
+    user = get_current_user()
+    order = db.session.get(Order, order_id)
+    if not order:
+        return jsonify({"error": "Order not found."}), 404
+    if not can_user_view_order(user, order):
+        return jsonify({"error": "You are not authorized to track this order."}), 403
+
+    history_rows = (
+        OrderStatusHistory.query.filter_by(order_id=order.id)
+        .order_by(OrderStatusHistory.id.asc())
+        .all()
+    )
+    last_id = history_rows[-1].id if history_rows else 0
+    return (
+        jsonify(
+            {
+                "order_id": order.id,
+                "order_number": order.order_number,
+                "status": order.status,
+                "delivery_status": order.delivery_status or order.status,
+                "estimated_delivery": order.estimated_delivery or "",
+                "is_quick_commerce": bool(order.is_quick_commerce),
+                "fulfillment_center": (
+                    order.fulfillment_center.to_dict()
+                    if order.fulfillment_center
+                    else None
+                ),
+                "delivery_partner": (
+                    order.delivery_partner.to_dict(include_contact=(user.role == "admin"))
+                    if order.delivery_partner
+                    else None
+                ),
+                "status_history": [h.to_dict() for h in history_rows],
+                "delivery_attempts": [a.to_dict() for a in order.delivery_attempts],
+                "last_event_id": last_id,
+                "server_time": datetime.now(timezone.utc).isoformat(),
+            }
+        ),
+        200,
+    )
+
+
+@orders_bp.route("/api/orders/<int:order_id>/stream", methods=["GET"])
+@login_required
+def api_stream_order_tracking(order_id: int):
+    """Server-Sent Events (SSE) live order tracking with Last-Event-ID replay & heartbeats."""
+    user = get_current_user()
+    order = db.session.get(Order, order_id)
+    if not order:
+        return jsonify({"error": "Order not found."}), 404
+    if not can_user_view_order(user, order):
+        return jsonify({"error": "You are not authorized to track this order."}), 403
+
+    raw_last = (
+        request.headers.get("Last-Event-ID")
+        or request.args.get("last_event_id")
+        or "0"
+    )
+    try:
+        last_event_id = max(0, int(raw_last))
+    except (TypeError, ValueError):
+        last_event_id = 0
+
+    once_only = str(request.args.get("once") or "0").lower() in ("1", "true", "yes")
+    try:
+        max_seconds = min(30.0, max(0.5, float(request.args.get("max_seconds") or 20.0)))
+    except (TypeError, ValueError):
+        max_seconds = 20.0
+    try:
+        heartbeat_every = min(15.0, max(1.0, float(request.args.get("heartbeat_sec") or 10.0)))
+    except (TypeError, ValueError):
+        heartbeat_every = 10.0
+
+    def _sse_pack(event_name: str, payload: dict, event_id: int | None = None) -> str:
+        lines = []
+        if event_id is not None:
+            lines.append(f"id: {event_id}")
+        lines.append(f"event: {event_name}")
+        lines.append(f"data: {json.dumps(payload)}")
+        return "\n".join(lines) + "\n\n"
+
+    @stream_with_context
+    def event_stream():
+        cursor = last_event_id
+        start_ts = time.monotonic()
+        last_hb = start_ts
+        try:
+            yield "retry: 3000\n\n"
+
+            history = (
+                OrderStatusHistory.query.filter(
+                    OrderStatusHistory.order_id == order_id,
+                    OrderStatusHistory.id > cursor,
+                )
+                .order_by(OrderStatusHistory.id.asc())
+                .all()
+            )
+            current_order = db.session.get(Order, order_id)
+            if cursor == 0 and current_order:
+                yield _sse_pack(
+                    "tracking_snapshot",
+                    {
+                        "order_id": current_order.id,
+                        "order_number": current_order.order_number,
+                        "status": current_order.status,
+                        "delivery_status": current_order.delivery_status or current_order.status,
+                        "estimated_delivery": current_order.estimated_delivery or "",
+                        "history_count": len(history),
+                    },
+                    event_id=history[-1].id if history else 0,
+                )
+
+            for h in history:
+                cursor = h.id
+                yield _sse_pack(
+                    "status_update",
+                    {
+                        **h.to_dict(),
+                        "order_status": current_order.status if current_order else h.to_status,
+                        "delivery_status": current_order.delivery_status if current_order else "",
+                    },
+                    event_id=h.id,
+                )
+
+            if once_only:
+                yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
+                return
+
+            while (time.monotonic() - start_ts) < max_seconds:
+                time.sleep(0.5)
+                db.session.expire_all()
+                newer = (
+                    OrderStatusHistory.query.filter(
+                        OrderStatusHistory.order_id == order_id,
+                        OrderStatusHistory.id > cursor,
+                    )
+                    .order_by(OrderStatusHistory.id.asc())
+                    .all()
+                )
+                if newer:
+                    refreshed = db.session.get(Order, order_id)
+                    for h in newer:
+                        cursor = h.id
+                        yield _sse_pack(
+                            "status_update",
+                            {
+                                **h.to_dict(),
+                                "order_status": refreshed.status if refreshed else h.to_status,
+                                "delivery_status": refreshed.delivery_status if refreshed else "",
+                            },
+                            event_id=h.id,
+                        )
+                elif (time.monotonic() - last_hb) >= heartbeat_every:
+                    last_hb = time.monotonic()
+                    yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
+        except GeneratorExit:
+            return
+        finally:
+            db.session.remove()
+
+    return Response(
+        event_stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @orders_bp.route("/api/orders/<int:order_id>/status", methods=["PUT"])
@@ -119,11 +298,18 @@ def api_get_order(order_id: int):
 def api_update_order_status(order_id: int):
     data = request.get_json(silent=True) or {}
     new_status = (data.get("status") or "").strip()
+    note = (data.get("note") or "").strip()
     if not new_status:
         return jsonify({"error": "Order status is required."}), 400
 
+    admin = get_current_user()
     try:
-        order = update_order_status(order_id, new_status)
+        order = update_order_status(
+            order_id,
+            new_status,
+            note=note,
+            actor_user_id=admin.id if admin else None,
+        )
     except OrderError as err:
         return jsonify({"error": err.message}), err.status_code
 
@@ -132,7 +318,7 @@ def api_update_order_status(order_id: int):
         target_type="order",
         target_id=order.id,
         details=f"order_number={order.order_number} status={order.status}",
-        actor_user=get_current_user(),
+        actor_user=admin,
     )
 
     return jsonify(

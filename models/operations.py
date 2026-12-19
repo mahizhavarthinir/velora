@@ -50,6 +50,10 @@ class FulfillmentCenter(db.Model):
     city = db.Column(db.String(100), nullable=False, index=True)
     state = db.Column(db.String(100), nullable=True)
     postal_code = db.Column(db.String(20), nullable=False)
+    address = db.Column(db.Text, nullable=True)
+    contact_phone = db.Column(db.String(40), nullable=True)
+    contact_email = db.Column(db.String(180), nullable=True)
+    operating_hours = db.Column(db.String(120), nullable=False, default="07:00 - 22:00")
     supports_quick_commerce = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(
@@ -76,6 +80,10 @@ class FulfillmentCenter(db.Model):
             "city": self.city,
             "state": self.state or "",
             "postal_code": self.postal_code,
+            "address": self.address or "",
+            "contact_phone": self.contact_phone or "",
+            "contact_email": self.contact_email or "",
+            "operating_hours": self.operating_hours or "07:00 - 22:00",
             "supports_quick_commerce": bool(self.supports_quick_commerce),
             "is_active": bool(self.is_active),
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -102,8 +110,16 @@ class DeliveryZone(db.Model):
     estimated_days = db.Column(db.Integer, nullable=False, default=2)
     is_quick_eligible = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    serviceability_notes = db.Column(db.String(255), nullable=True)
+    cut_off_hour = db.Column(db.Integer, nullable=False, default=21)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
     )
 
     fulfillment_center = db.relationship(
@@ -134,6 +150,10 @@ class DeliveryZone(db.Model):
             "estimated_days": int(self.estimated_days or 2),
             "is_quick_eligible": bool(self.is_quick_eligible),
             "is_active": bool(self.is_active),
+            "serviceability_notes": self.serviceability_notes or "",
+            "cut_off_hour": int(self.cut_off_hour if self.cut_off_hour is not None else 21),
+            "fulfillment_center_name": self.fulfillment_center.name if self.fulfillment_center else "",
+            "fulfillment_center_active": bool(self.fulfillment_center.is_active) if self.fulfillment_center else False,
         }
 
 
@@ -155,6 +175,7 @@ class CenterInventory(db.Model):
     )
     stock_quantity = db.Column(db.Integer, nullable=False, default=0)
     reserved_quantity = db.Column(db.Integer, nullable=False, default=0)
+    allocated_quantity = db.Column(db.Integer, nullable=False, default=0)
     reorder_level = db.Column(db.Integer, nullable=False, default=5)
     updated_at = db.Column(
         db.DateTime,
@@ -176,21 +197,38 @@ class CenterInventory(db.Model):
         db.CheckConstraint(
             "reserved_quantity >= 0", name="ck_center_inv_reserved_nonneg"
         ),
+        db.CheckConstraint(
+            "allocated_quantity >= 0", name="ck_center_inv_allocated_nonneg"
+        ),
     )
 
     @property
     def available_quantity(self) -> int:
-        return max(0, int(self.stock_quantity or 0) - int(self.reserved_quantity or 0))
+        return max(
+            0,
+            int(self.stock_quantity or 0)
+            - int(self.reserved_quantity or 0)
+            - int(self.allocated_quantity or 0),
+        )
 
     def to_dict(self) -> dict:
+        avail = self.available_quantity
+        reorder = int(self.reorder_level or 0)
         return {
             "id": self.id,
             "fulfillment_center_id": self.fulfillment_center_id,
+            "fulfillment_center_name": self.fulfillment_center.name if self.fulfillment_center else "",
+            "fulfillment_center_code": self.fulfillment_center.code if self.fulfillment_center else "",
             "product_id": self.product_id,
+            "product_name": self.product.name if self.product else "",
+            "product_sku": self.product.sku if self.product and self.product.sku else "",
+            "product_category": self.product.category if self.product else "",
             "stock_quantity": int(self.stock_quantity or 0),
             "reserved_quantity": int(self.reserved_quantity or 0),
-            "available_quantity": self.available_quantity,
-            "reorder_level": int(self.reorder_level or 0),
+            "allocated_quantity": int(self.allocated_quantity or 0),
+            "available_quantity": avail,
+            "reorder_level": reorder,
+            "is_low_stock": avail <= reorder,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
@@ -199,9 +237,17 @@ class DeliveryPartner(db.Model):
     __tablename__ = "delivery_partners"
 
     id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
     name = db.Column(db.String(120), nullable=False)
     phone = db.Column(db.String(30), unique=True, nullable=False)
     vehicle_type = db.Column(db.String(40), nullable=False, default="Two-Wheeler")
+    vehicle_number = db.Column(db.String(40), nullable=True)
     fulfillment_center_id = db.Column(
         db.Integer,
         db.ForeignKey("fulfillment_centers.id", ondelete="SET NULL"),
@@ -213,22 +259,41 @@ class DeliveryPartner(db.Model):
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
 
+    user = db.relationship("User")
     fulfillment_center = db.relationship(
         "FulfillmentCenter", back_populates="delivery_partners"
     )
+    attempts = db.relationship(
+        "DeliveryAttempt",
+        back_populates="delivery_partner",
+        cascade="all, delete-orphan",
+        order_by="DeliveryAttempt.attempted_at.desc()",
+    )
 
-    def to_dict(self) -> dict:
-        return {
+    def to_dict(self, include_contact: bool = True) -> dict:
+        data = {
             "id": self.id,
+            "user_id": self.user_id,
             "name": self.name,
-            "phone": self.phone,
             "vehicle_type": self.vehicle_type,
+            "vehicle_number": self.vehicle_number or "",
             "fulfillment_center_id": self.fulfillment_center_id,
+            "fulfillment_center_name": self.fulfillment_center.name if self.fulfillment_center else "",
             "status": self.status,
             "is_active": bool(self.is_active),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+        if include_contact:
+            data["phone"] = self.phone
+            data["email"] = self.user.email if self.user else ""
+        return data
 
 
 class PurchaseOrder(db.Model):
@@ -428,4 +493,47 @@ class OrderStatusHistory(db.Model):
             "note": self.note or "",
             "changed_by_user_id": self.changed_by_user_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class DeliveryAttempt(db.Model):
+    __tablename__ = "delivery_attempts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    delivery_partner_id = db.Column(
+        db.Integer,
+        db.ForeignKey("delivery_partners.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    attempt_number = db.Column(db.Integer, nullable=False, default=1)
+    outcome = db.Column(db.String(40), nullable=False, index=True)
+    failure_reason = db.Column(db.String(255), nullable=True)
+    proof_note = db.Column(db.String(255), nullable=True)
+    proof_code = db.Column(db.String(60), nullable=True)
+    attempted_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    order = db.relationship("Order", back_populates="delivery_attempts")
+    delivery_partner = db.relationship("DeliveryPartner", back_populates="attempts")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "delivery_partner_id": self.delivery_partner_id,
+            "delivery_partner_name": self.delivery_partner.name if self.delivery_partner else "",
+            "attempt_number": int(self.attempt_number or 1),
+            "outcome": self.outcome,
+            "failure_reason": self.failure_reason or "",
+            "proof_note": self.proof_note or "",
+            "proof_code": self.proof_code or "",
+            "attempted_at": self.attempted_at.isoformat() if self.attempted_at else None,
         }

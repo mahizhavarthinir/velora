@@ -53,3 +53,35 @@ def admin_required(fn):
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def delivery_partner_required(fn):
+    """Protect API or page routes requiring an active Delivery Partner account."""
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        from models.operations import DeliveryPartner
+
+        user = get_current_user()
+        if not user:
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Authentication required."}), 401
+            return redirect(url_for("auth.login_page", next=request.path))
+        if user.role != "delivery_partner":
+            if request.path.startswith("/api/"):
+                return (
+                    jsonify({"error": "Delivery partner account required."}),
+                    403,
+                )
+            return redirect(url_for("products.home_page"))
+        partner = DeliveryPartner.query.filter_by(user_id=user.id, is_active=True).first()
+        if not partner:
+            if request.path.startswith("/api/"):
+                return (
+                    jsonify({"error": "Delivery partner profile is inactive or unlinked."}),
+                    403,
+                )
+            return redirect(url_for("products.home_page"))
+        return fn(*args, **kwargs)
+
+    return wrapper
