@@ -4388,9 +4388,135 @@ def test_47_phase10k_workers_db_failure_backup_restore_and_live_mode_lock(app, c
         assert "seller_gstin_configured" in gst_rep
 
 
+def test_48_phase11b_navigation_support_messaging_and_admin_inbox(
+    app, client, customer_client, admin_client, monkeypatch
+):
+    from models.extras import Notification, SupportConversation, SupportMessage
 
+    # 1. Universal navigation & contextual links rendered across storefront and admin pages
+    for path in (
+        "/shop",
+        "/beauty",
+        "/product/1",
+        "/cart",
+        "/compare",
+        "/gift-cards",
+        "/support",
+        "/about",
+        "/login",
+        "/register",
+    ):
+        r = client.get(path)
+        assert r.status_code == 200
+        html = r.get_data(as_text=True)
+        assert "universal-page-nav" in html and "js-safe-back" in html
 
+    assert customer_client.post("/api/cart", json={"product_id": 1, "quantity": 1}).status_code == 200
+    for c_path in ("/checkout", "/orders", "/account", "/notifications"):
+        r = customer_client.get(c_path)
+        assert r.status_code == 200
+        assert "universal-page-nav" in r.get_data(as_text=True)
+    assert customer_client.delete("/api/cart/1").status_code in (200, 204, 404)
 
+    for a_path in ("/admin", "/admin/messages", "/admin/settings"):
+        r = admin_client.get(a_path)
+        assert r.status_code == 200
 
+    # 2. Unauthenticated access blocked on private messaging endpoints
+    assert client.get("/api/support/conversations").status_code == 401
+    assert client.get("/api/admin/messages").status_code == 401
+    assert customer_client.get("/api/admin/messages").status_code == 403
 
+    # 3. Customer sends a support conversation -> creates thread, owner notification, honest unconfigured email status
+    create_res = customer_client.post(
+        "/api/support/conversations",
+        json={
+            "subject": "Order packaging query",
+            "order_number": "VLR-20261219-999",
+            "message": "Hello owner, can my parcel be marked fragile before dispatch?",
+        },
+    )
+    assert create_res.status_code == 201
+    cj = create_res.get_json()
+    conv_id = cj["conversation"]["id"]
+    assert cj["conversation"]["unread_by_admin"] is True
+    assert cj["owner_notified"]["notified_admins"] >= 1
+    assert cj["owner_notified"]["email_status"] == "skipped_unconfigured"
+
+    # Admin dashboard shows unread message alert banner & sidebar badge
+    dash_html = admin_client.get("/admin").get_data(as_text=True)
+    assert "Open Message Inbox" in dash_html
+    assert "Customer Message Notification" in dash_html
+
+    # 4. IDOR isolation: a second customer cannot read or reply to first customer's conversation
+    other_c = app.test_client()
+    with app.app_context():
+        u2 = User(name="Intruder User", email="other_msg@velora.com", role="customer")
+        u2.set_password("StrongPass!123")
+        db.session.add(u2)
+        db.session.commit()
+        u2_id = u2.id
+    with other_c.session_transaction() as s:
+        s["user_id"] = u2_id
+        s["user_role"] = "customer"
+    assert other_c.get(f"/api/support/conversations/{conv_id}").status_code == 403
+    assert other_c.post(f"/api/support/conversations/{conv_id}/reply", json={"message": "hello"}).status_code == 403
+
+    # 5. Admin inbox lists, searches, reads (clears unread_by_admin), replies, and resolves
+    inbox = admin_client.get("/api/admin/messages?search=fragile").get_json()
+    assert inbox["unread_count"] >= 1
+    assert any(c["id"] == conv_id for c in inbox["conversations"])
+
+    detail = admin_client.get(f"/api/admin/messages/{conv_id}").get_json()
+    assert detail["conversation"]["unread_by_admin"] is False
+    assert len(detail["conversation"]["messages"]) == 1
+
+    reply_res = admin_client.post(
+        f"/api/admin/messages/{conv_id}/reply",
+        json={"message": "Sure! We have flagged your order for protective wrapping."},
+    )
+    assert reply_res.status_code == 201
+    rj = reply_res.get_json()["conversation"]
+    assert rj["status"] == "Replied"
+    assert rj["unread_by_customer"] is True
+    assert len(rj["messages"]) == 2
+
+    # Customer list sees unread reply & reading clears unread_by_customer
+    cust_list = customer_client.get("/api/support/conversations").get_json()
+    assert cust_list["unread_count"] >= 1
+    cust_detail = customer_client.get(f"/api/support/conversations/{conv_id}").get_json()
+    assert cust_detail["conversation"]["unread_by_customer"] is False
+
+    # Customer follow-up reply reopens status to Open and triggers optional SMTP path cleanly when configured
+    import services.notification_service as ns
+    sent_emails = []
+    monkeypatch.setattr(
+        ns,
+        "get_email_readiness",
+        lambda: {"provider": "smtp", "smtp_configured": True, "from_address": "no-reply@velora.local"},
+    )
+    monkeypatch.setattr(
+        ns,
+        "_send_email_via_smtp",
+        lambda **kw: (sent_emails.append(kw) or ("sent", "250 OK", None)),
+    )
+    cust_reply = customer_client.post(
+        f"/api/support/conversations/{conv_id}/reply",
+        json={"message": "Thank you so much!"},
+    )
+    assert cust_reply.status_code == 201
+    assert cust_reply.get_json()["conversation"]["status"] == "Open"
+    assert cust_reply.get_json()["owner_notified"]["email_status"] == "sent"
+    assert len(sent_emails) == 1
+    monkeypatch.undo()
+
+    # Admin marks conversation Resolved
+    res_put = admin_client.put(
+        f"/api/admin/messages/{conv_id}/status",
+        json={"status": "Resolved"},
+    )
+    assert res_put.status_code == 200
+    assert res_put.get_json()["conversation"]["status"] == "Resolved"
+    with app.app_context():
+        assert Notification.query.filter_by(category="support").count() >= 3
 

@@ -19,6 +19,8 @@ logs/
 *.log
 *.sqlite
 *.db
+*.dump
+*.bak
 services/.fx_cache.json
 
 # IDE / OS

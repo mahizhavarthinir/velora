@@ -1,0 +1,195 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Owner Message Inbox — VELORA Admin{% endblock %}
+{% block page_heading %}Customer Message Inbox{% endblock %}
+
+{% block admin_content %}
+<div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px;">
+  <div style="display:flex; flex-wrap:wrap; gap:10px; flex:1;">
+    <input type="search" id="adminMsgSearch" class="input" placeholder="Search customer, email, subject, order..." aria-label="Search customer conversations" style="max-width:290px;">
+    <select id="adminMsgStatusFilter" class="select" aria-label="Filter conversations by status" style="max-width:170px;">
+      <option value="all">All Statuses</option>
+      <option value="Open">Open</option>
+      <option value="Replied">Replied</option>
+      <option value="Resolved">Resolved</option>
+    </select>
+    <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.86rem; cursor:pointer;">
+      <input type="checkbox" id="adminMsgUnreadOnly">
+      <span>Unread only</span>
+    </label>
+  </div>
+  <div id="adminMsgSummary" style="font-size:0.86rem; color:var(--muted);">Loading inbox summary...</div>
+</div>
+
+<div class="support-msg-layout">
+  <div class="card-panel">
+    <h2 style="font-size:1.05rem; font-weight:800; margin-bottom:12px;">Customer Conversations</h2>
+    <div id="adminConvList" class="support-conv-list">
+      <div style="color:var(--muted); font-size:0.86rem;">Loading conversations...</div>
+    </div>
+  </div>
+
+  <div class="card-panel">
+    <div id="adminConvEmpty" class="empty-state" style="padding:36px 20px;">
+      <h2 class="empty-state__title" style="font-size:1.1rem;">Select a Customer Conversation</h2>
+      <p class="empty-state__text" style="margin-bottom:0;">Choose a thread on the left to read customer messages, reply, or mark conversations resolved.</p>
+    </div>
+
+    <div id="adminConvActive" style="display:none;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px;">
+        <div>
+          <h2 id="adminConvSubject" style="font-size:1.15rem; font-weight:800; margin:0 0 4px;">Subject</h2>
+          <div id="adminConvCustomerMeta" style="font-size:0.84rem; color:var(--muted);"></div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <span id="adminConvStatusPill" class="pill pill--new">Open</span>
+          <button type="button" id="adminMarkResolvedBtn" class="btn btn--outline btn--sm">Mark Resolved</button>
+          <button type="button" id="adminReopenConvBtn" class="btn btn--outline btn--sm" style="display:none;">Reopen</button>
+        </div>
+      </div>
+
+      <div id="adminConvThread" class="support-msg-thread"></div>
+
+      <form id="adminReplyForm" style="display:grid; gap:10px;" novalidate>
+        <label class="form-label" for="adminReplyInput" style="margin:0;">Reply as VELORA Owner</label>
+        <textarea id="adminReplyInput" class="textarea" rows="3" placeholder="Write a helpful reply to the customer..." required></textarea>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="form-error" id="adminReplyErr" style="margin:0;"></span>
+          <button type="submit" class="btn btn--primary btn--sm" id="adminReplySubmit">Send Reply</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const esc = (v) => window.VeloraUI ? window.VeloraUI.escapeHtml(v) : String(v || "");
+  let selectedId = null;
+
+  async function loadAdminInbox(keepId = null) {
+    const status = document.getElementById("adminMsgStatusFilter").value;
+    const unread = document.getElementById("adminMsgUnreadOnly").checked ? "true" : "all";
+    const search = document.getElementById("adminMsgSearch").value.trim();
+    const qs = new URLSearchParams({ status, unread, search });
+
+    const res = await fetch(`/api/admin/messages?${qs.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const rows = data.conversations || [];
+    const s = data.summary || {};
+
+    document.getElementById("adminMsgSummary").innerHTML =
+      `<strong>${data.unread_count || 0}</strong> unread &middot; Open: <strong>${s.open || 0}</strong> &middot; Replied: <strong>${s.replied || 0}</strong> &middot; Resolved: <strong>${s.resolved || 0}</strong>`;
+
+    const listEl = document.getElementById("adminConvList");
+    if (!rows.length) {
+      listEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">No customer conversations match the current filter.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = rows.map((c) => `
+      <button type="button" class="support-conv-item ${c.id === (keepId || selectedId) ? "is-active" : ""}" data-id="${c.id}">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+          <strong style="font-size:0.9rem; color:var(--charcoal);">${esc(c.customer_name)}</strong>
+          <span class="pill ${c.unread_by_admin ? "pill--flash" : "pill--new"}" style="font-size:0.7rem;">
+            ${c.unread_by_admin ? "Unread" : esc(c.status)}
+          </span>
+        </div>
+        <div style="font-size:0.82rem; font-weight:600; color:var(--charcoal); margin-bottom:2px;">${esc(c.subject)}</div>
+        <div style="font-size:0.78rem; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(c.last_message_preview)}</div>
+      </button>
+    `).join("");
+
+    if (keepId || selectedId) {
+      await openThread(keepId || selectedId);
+    }
+  }
+
+  async function openThread(convId) {
+    selectedId = Number(convId);
+    const res = await fetch(`/api/admin/messages/${selectedId}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const c = data.conversation;
+
+    document.getElementById("adminConvEmpty").style.display = "none";
+    document.getElementById("adminConvActive").style.display = "block";
+    document.getElementById("adminConvSubject").textContent = c.subject;
+    document.getElementById("adminConvCustomerMeta").textContent =
+      `${c.customer_name} (${c.customer_email})${c.order_number ? " · Order " + c.order_number : ""}`;
+    document.getElementById("adminConvStatusPill").textContent = c.status;
+
+    const isResolved = c.status === "Resolved";
+    document.getElementById("adminMarkResolvedBtn").style.display = isResolved ? "none" : "inline-flex";
+    document.getElementById("adminReopenConvBtn").style.display = isResolved ? "inline-flex" : "none";
+
+    const threadEl = document.getElementById("adminConvThread");
+    threadEl.innerHTML = (c.messages || []).map((m) => `
+      <div class="msg-bubble ${m.sender_role === "admin" ? "msg-bubble--admin" : "msg-bubble--customer"}">
+        <div style="font-size:0.74rem; font-weight:700; color:var(--muted); margin-bottom:4px;">
+          ${esc(m.sender_name)} (${m.sender_role === "admin" ? "Owner" : "Customer"})
+        </div>
+        <div>${esc(m.body)}</div>
+      </div>
+    `).join("");
+    threadEl.scrollTop = threadEl.scrollHeight;
+  }
+
+  document.getElementById("adminConvList").addEventListener("click", async (e) => {
+    const btn = e.target.closest(".support-conv-item");
+    if (!btn) return;
+    await openThread(btn.dataset.id);
+    await loadAdminInbox(Number(btn.dataset.id));
+  });
+
+  document.getElementById("adminReplyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!selectedId) return;
+    const errEl = document.getElementById("adminReplyErr");
+    const input = document.getElementById("adminReplyInput");
+    errEl.textContent = "";
+    const msg = input.value.trim();
+    if (msg.length < 2) {
+      errEl.textContent = "Reply cannot be empty.";
+      return;
+    }
+    const res = await fetch(`/api/admin/messages/${selectedId}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      errEl.textContent = d.error || "Failed to send reply.";
+      return;
+    }
+    input.value = "";
+    if (window.VeloraUI) window.VeloraUI.toast("Reply sent to customer.", "success");
+    await loadAdminInbox(selectedId);
+  });
+
+  async function setStatus(status) {
+    if (!selectedId) return;
+    const res = await fetch(`/api/admin/messages/${selectedId}/status`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    const d = await res.json();
+    if (window.VeloraUI) window.VeloraUI.toast(res.ok ? d.message : (d.error || "Update failed"), res.ok ? "success" : "error");
+    if (res.ok) await loadAdminInbox(selectedId);
+  }
+
+  document.getElementById("adminMarkResolvedBtn").addEventListener("click", () => setStatus("Resolved"));
+  document.getElementById("adminReopenConvBtn").addEventListener("click", () => setStatus("Open"));
+  document.getElementById("adminMsgStatusFilter").addEventListener("change", () => loadAdminInbox());
+  document.getElementById("adminMsgUnreadOnly").addEventListener("change", () => loadAdminInbox());
+  document.getElementById("adminMsgSearch").addEventListener("input", () => loadAdminInbox());
+
+  loadAdminInbox();
+});
+</script>
+{% endblock %}
+

@@ -1,21 +1,25 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}{{ product.name }} — VELORA{% endblock %}
 
 {% block content %}
 {% set gallery = product.get_gallery() %}
 {% set variants = product.get_variants() %}
 
+{{ page_nav(
+  [
+    {'label': 'Home', 'url': url_for('products.home_page')},
+    {'label': 'Shop', 'url': url_for('products.shop_page')},
+    {'label': product.category, 'url': url_for('products.shop_page', category=product.category)},
+    {'label': product.name, 'url': None}
+  ],
+  back_url=url_for('products.shop_page', category=product.category),
+  next_url=url_for('cart.cart_page'),
+  next_label='Go to Cart'
+) }}
+
 <section class="section section--tight">
   <div class="container">
-    <nav class="breadcrumb" aria-label="Breadcrumb">
-      <a href="{{ url_for('products.home_page') }}">Home</a>
-      <span>/</span>
-      <a href="{{ url_for('products.shop_page') }}">Shop</a>
-      <span>/</span>
-      <a href="{{ url_for('products.shop_page', category=product.category) }}">{{ product.category }}</a>
-      <span>/</span>
-      <span style="color:var(--charcoal); font-weight:600;">{{ product.name }}</span>
-    </nav>
 
     <div class="product-detail">
       <div>
@@ -199,7 +203,7 @@
         <div class="pincode-box">
           <div class="form-label" style="margin-bottom:8px;">Check Delivery Availability</div>
           <div style="display:flex; gap:8px;">
-            <input type="text" id="pincodeInput" class="input" placeholder="Enter PIN / Postal Code (e.g. 10013 or 560001)" style="padding:9px 12px;">
+            <input type="text" id="pincodeInput" class="input" placeholder="Enter PIN / Postal Code (e.g. 10013 or 560001)" aria-label="Enter delivery PIN or postal code" style="padding:9px 12px;">
             <button type="button" id="checkPincodeBtn" class="btn btn--dark btn--sm">Check</button>
           </div>
           <div id="pincodeResult" style="margin-top:8px; font-size:0.84rem;"></div>

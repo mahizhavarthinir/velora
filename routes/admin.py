@@ -6,7 +6,20 @@ from decimal import Decimal
 from flask import Blueprint, Response, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
-from models.extras import AuditLog, CancellationRequest, Coupon, Notification, RETURN_STATUSES, ReturnPolicy, ReturnRequest, Review, SmsLog
+from models.extras import (
+    AuditLog,
+    CONVERSATION_STATUSES,
+    CancellationRequest,
+    Coupon,
+    Notification,
+    RETURN_STATUSES,
+    ReturnPolicy,
+    ReturnRequest,
+    Review,
+    SmsLog,
+    SupportConversation,
+    SupportMessage,
+)
 from models.notifications import NotificationOutbox, NotificationPreference, NotificationTemplate
 from models.operations import StoreTaxSetting
 from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction, RefundTransaction
@@ -1295,6 +1308,162 @@ def api_admin_analytics_export():
 
 
 # ----------------- Phase 10K Admin-Only Operational Diagnostics -----------------
+@admin_bp.route("/admin/settings")
+@admin_required
+def admin_settings_page():
+    return render_template("admin/settings.html", active_tab="settings")
+
+
+@admin_bp.route("/admin/messages")
+@admin_required
+def admin_messages_page():
+    return render_template("admin/messages.html", active_tab="messages")
+
+
+@admin_bp.route("/api/admin/messages", methods=["GET"])
+@admin_required
+def api_admin_messages_list():
+    status_filter = (request.args.get("status") or "").strip()
+    unread_only = (request.args.get("unread") or "").strip().lower() == "true"
+    search = (request.args.get("search") or "").strip().lower()
+
+    q = SupportConversation.query
+    if status_filter and status_filter.lower() != "all":
+        q = q.filter(SupportConversation.status == status_filter)
+    if unread_only:
+        q = q.filter(SupportConversation.unread_by_admin.is_(True))
+
+    rows = q.order_by(SupportConversation.last_message_at.desc()).limit(250).all()
+    if search:
+        rows = [
+            r
+            for r in rows
+            if search
+            in " ".join(
+                [
+                    r.customer_name or "",
+                    r.customer_email or "",
+                    r.subject or "",
+                    r.order_number or "",
+                    r.last_message_preview or "",
+                ]
+            ).lower()
+        ]
+
+    all_rows = SupportConversation.query.all()
+    return jsonify(
+        {
+            "conversations": [r.to_dict() for r in rows],
+            "unread_count": sum(1 for r in all_rows if r.unread_by_admin),
+            "summary": {
+                "total": len(all_rows),
+                "open": sum(1 for r in all_rows if r.status == "Open"),
+                "replied": sum(1 for r in all_rows if r.status == "Replied"),
+                "resolved": sum(1 for r in all_rows if r.status == "Resolved"),
+            },
+        }
+    ), 200
+
+
+@admin_bp.route("/api/admin/messages/<int:conv_id>", methods=["GET"])
+@admin_required
+def api_admin_message_detail(conv_id: int):
+    conv = db.session.get(SupportConversation, conv_id)
+    if not conv:
+        return jsonify({"error": "Conversation not found."}), 404
+    if conv.unread_by_admin:
+        conv.unread_by_admin = False
+        db.session.commit()
+    return jsonify({"conversation": conv.to_dict(include_messages=True)}), 200
+
+
+@admin_bp.route("/api/admin/messages/<int:conv_id>/reply", methods=["POST"])
+@admin_required
+def api_admin_message_reply(conv_id: int):
+    from services.notification_service import notify_customer_of_owner_reply
+
+    admin = get_current_user()
+    conv = db.session.get(SupportConversation, conv_id)
+    if not conv:
+        return jsonify({"error": "Conversation not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    body = (data.get("message") or data.get("body") or "").strip()
+    if len(body) < 2:
+        return jsonify({"error": "Reply message cannot be empty."}), 400
+
+    msg_row = SupportMessage(
+        conversation_id=conv.id,
+        sender_user_id=admin.id if admin else None,
+        sender_role="admin",
+        sender_name=admin.name if admin else "VELORA Owner",
+        body=body,
+    )
+    conv.status = "Replied"
+    conv.resolved_at = None
+    conv.unread_by_admin = False
+    conv.unread_by_customer = True
+    conv.last_message_preview = body[:240]
+    conv.last_message_at = datetime.now(timezone.utc)
+    db.session.add(msg_row)
+    db.session.commit()
+
+    notify_customer_of_owner_reply(conv, msg_row, resolved=False)
+    record_audit_log(
+        action="support_reply",
+        target_type="support_conversation",
+        target_id=conv.id,
+        details=f"customer={conv.customer_email}",
+        actor_user=admin,
+    )
+    return jsonify(
+        {
+            "message": "Reply sent to customer.",
+            "conversation": conv.to_dict(include_messages=True),
+        }
+    ), 201
+
+
+@admin_bp.route("/api/admin/messages/<int:conv_id>/status", methods=["PUT"])
+@admin_required
+def api_admin_message_status(conv_id: int):
+    from services.notification_service import notify_customer_of_owner_reply
+
+    admin = get_current_user()
+    conv = db.session.get(SupportConversation, conv_id)
+    if not conv:
+        return jsonify({"error": "Conversation not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    new_status = (data.get("status") or "").strip()
+    if new_status not in CONVERSATION_STATUSES:
+        return jsonify({"error": f"Invalid status. Allowed: {', '.join(CONVERSATION_STATUSES)}"}), 400
+
+    conv.status = new_status
+    conv.unread_by_admin = False
+    if new_status == "Resolved":
+        conv.resolved_at = datetime.now(timezone.utc)
+        conv.unread_by_customer = True
+        notify_customer_of_owner_reply(conv, None, resolved=True)
+    else:
+        conv.resolved_at = None
+        db.session.commit()
+
+    record_audit_log(
+        action="support_status_updated",
+        target_type="support_conversation",
+        target_id=conv.id,
+        details=f"status={new_status}",
+        actor_user=admin,
+    )
+    return jsonify(
+        {
+            "message": f"Conversation marked as {new_status}.",
+            "conversation": conv.to_dict(include_messages=True),
+        }
+    ), 200
+
+
 @admin_bp.route("/api/admin/diagnostics", methods=["GET"])
 @admin_required
 def api_admin_diagnostics():

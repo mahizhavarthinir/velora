@@ -3,6 +3,16 @@
 {% block page_heading %}Sales Analytics &amp; Overview{% endblock %}
 
 {% block admin_content %}
+{% if admin_unread_messages %}
+<div class="card-panel" style="background:var(--peach-soft); border-color:var(--coral); margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+  <div>
+    <strong style="color:var(--charcoal);">Customer Message Notification:</strong>
+    <span>You have <strong>{{ admin_unread_messages }}</strong> unread customer conversation{{ '' if admin_unread_messages == 1 else 's' }} waiting in the Owner Inbox.</span>
+  </div>
+  <a href="{{ url_for('admin.admin_messages_page') }}" class="btn btn--primary btn--sm">Open Message Inbox &rarr;</a>
+</div>
+{% endif %}
+
 <div class="kpi-grid">
   <div class="kpi-card">
     <div class="kpi-card__label">Total Products</div>

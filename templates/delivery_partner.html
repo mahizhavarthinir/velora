@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Delivery Partner Portal — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Account', 'url': url_for('features.account_page')}, {'label': 'Delivery Partner Console', 'url': None}],
+  back_url=url_for('features.account_page'),
+  next_url=url_for('features.notifications_page'),
+  next_label='Notifications'
+) }}
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Delivery Partner Console</h1>

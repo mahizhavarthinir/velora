@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Create Account — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Register', 'url': None}],
+  back_url=url_for('auth.login_page'),
+  next_url=url_for('products.shop_page'),
+  next_label='Browse Shop'
+) }}
 <section class="auth-wrapper">
   <div class="auth-card">
     <h1 class="auth-card__title">Create your account</h1>

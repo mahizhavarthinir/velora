@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}{{ brand.name }} Official Showcase — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Shop', 'url': url_for('products.shop_page')}, {'label': brand.name, 'url': None}],
+  back_url=url_for('products.shop_page'),
+  next_url=url_for('cart.cart_page'),
+  next_label='View Cart'
+) }}
 <section class="page-hero">
   <div class="container">
     <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px;">
@@ -28,22 +35,22 @@
 <section class="section section--tight">
   <div class="container">
     <form method="GET" action="{{ url_for('beauty.brand_showcase_page', slug=brand.slug) }}" class="card-panel" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:24px;">
-      <input type="search" name="search" class="input" value="{{ request.args.get('search', '') }}" placeholder="Search {{ brand.name }}...">
-      <select name="category" class="select">
+      <input type="search" name="search" class="input" value="{{ request.args.get('search', '') }}" placeholder="Search {{ brand.name }}..." aria-label="Search {{ brand.name }} products">
+      <select name="category" class="select" aria-label="Filter by category">
         <option value="all">All Categories</option>
         {% for cat in brand_categories %}
         <option value="{{ cat }}" {% if request.args.get('category') == cat %}selected{% endif %}>{{ cat }}</option>
         {% endfor %}
       </select>
-      <input type="number" name="min_price" class="input" value="{{ request.args.get('min_price', '') }}" min="0" placeholder="Min Price">
-      <input type="number" name="max_price" class="input" value="{{ request.args.get('max_price', '') }}" min="0" placeholder="Max Price">
-      <select name="min_discount" class="select">
+      <input type="number" name="min_price" class="input" value="{{ request.args.get('min_price', '') }}" min="0" placeholder="Min Price" aria-label="Minimum price">
+      <input type="number" name="max_price" class="input" value="{{ request.args.get('max_price', '') }}" min="0" placeholder="Max Price" aria-label="Maximum price">
+      <select name="min_discount" class="select" aria-label="Filter by minimum discount">
         <option value="">Any Discount</option>
         <option value="10" {% if request.args.get('min_discount') == '10' %}selected{% endif %}>10% or more off</option>
         <option value="25" {% if request.args.get('min_discount') == '25' %}selected{% endif %}>25% or more off</option>
         <option value="40" {% if request.args.get('min_discount') == '40' %}selected{% endif %}>40% or more off</option>
       </select>
-      <select name="sort" class="select">
+      <select name="sort" class="select" aria-label="Sort products">
         <option value="newest" {% if request.args.get('sort', 'newest') == 'newest' %}selected{% endif %}>Newest</option>
         <option value="price_asc" {% if request.args.get('sort') == 'price_asc' %}selected{% endif %}>Price: Low to High</option>
         <option value="price_desc" {% if request.args.get('sort') == 'price_desc' %}selected{% endif %}>Price: High to Low</option>

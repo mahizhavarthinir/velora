@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}VELORA Beauty &amp; Personal Care — Studio{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Shop', 'url': url_for('products.shop_page')}, {'label': 'Beauty & Personal Care', 'url': None}],
+  back_url=url_for('products.shop_page'),
+  next_url=url_for('products.shop_page', category='Beauty & Personal Care'),
+  next_label='All Beauty Catalogue'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">Beauty &amp; Personal Care Destination</span>

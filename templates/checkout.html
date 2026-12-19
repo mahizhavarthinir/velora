@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Checkout — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Cart', 'url': url_for('cart.cart_page')}, {'label': 'Checkout', 'url': None}],
+  back_url=url_for('cart.cart_page'),
+  next_url=url_for('orders.orders_page'),
+  next_label='My Orders'
+) }}
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Checkout</h1>
@@ -147,7 +154,7 @@
       <!-- Payment Method Selector -->
       <h3 style="font-size:1.05rem; font-weight:800; margin:14px 0 10px;">Payment Method</h3>
       <div class="form-group">
-        <select id="chkPaymentMethod" class="select">
+        <select id="chkPaymentMethod" class="select" aria-label="Select payment method">
           <option value="Razorpay">Razorpay Online Payment &mdash; UPI, Cards, NetBanking, Wallets (INR &#8377;)</option>
           {% if payment_config.allow_demo_checkout %}
           <option value="Demo Card">Demo Credit / Debit Card (Development Mode Only)</option>

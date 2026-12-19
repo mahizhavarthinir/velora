@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}My Account — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'My Account', 'url': None}],
+  back_url=url_for('products.home_page'),
+  next_url=url_for('orders.orders_page'),
+  next_label='My Orders'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">Member Hub</span>
@@ -35,7 +42,7 @@
           <div id="accOtpVerifyWrap" style="display:none; margin-top:8px;">
             <div id="accOtpNotice" style="margin-bottom:6px; color:var(--charcoal);"></div>
             <div style="display:flex; gap:6px;">
-              <input type="text" id="accOtpCode" class="input" maxlength="6" placeholder="6-digit OTP" style="padding:6px 8px;">
+              <input type="text" id="accOtpCode" class="input" maxlength="6" placeholder="6-digit OTP" aria-label="Mobile verification 6-digit OTP" style="padding:6px 8px;">
               <button type="button" id="accConfirmOtpBtn" class="btn btn--dark btn--sm">Verify</button>
             </div>
           </div>

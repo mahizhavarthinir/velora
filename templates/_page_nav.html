@@ -1,0 +1,36 @@
+{% macro page_nav(crumbs, back_url='/', next_url='', next_label='') -%}
+<div class="universal-page-nav">
+  <div class="container">
+    <div class="universal-page-nav__bar">
+      <div class="universal-page-nav__left">
+        <button
+          type="button"
+          class="btn btn--outline btn--sm page-nav-back js-safe-back"
+          data-fallback="{{ back_url }}"
+          aria-label="Go back to previous page"
+        >
+          &larr; Back
+        </button>
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          {% for item in crumbs %}
+            {% if not loop.first %}
+              <span aria-hidden="true">/</span>
+            {% endif %}
+            {% if item.url %}
+              <a href="{{ item.url }}">{{ item.label }}</a>
+            {% else %}
+              <span class="breadcrumb__current" aria-current="page">{{ item.label }}</span>
+            {% endif %}
+          {% endfor %}
+        </nav>
+      </div>
+      {% if next_url and next_label %}
+      <a href="{{ next_url }}" class="btn btn--outline btn--sm page-nav-next">
+        {{ next_label }} &rarr;
+      </a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{%- endmacro %}
+

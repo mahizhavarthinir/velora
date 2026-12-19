@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Shop Catalogue — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Shop Catalogue', 'url': None}],
+  back_url=url_for('products.home_page'),
+  next_url=url_for('cart.cart_page'),
+  next_label='Go to Cart'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">{{ categories|length }} Departments &middot; {{ total_products }} Verified Products</span>
@@ -64,8 +71,8 @@
       <div class="filter-panel__group">
         <div class="filter-panel__heading">Price Range (<span class="js-currency-symbol">{% if active_currency == 'USD' %}${% else %}&#8377;{% endif %}</span>)</div>
         <div class="price-inputs">
-          <input type="number" id="minPriceInput" class="input" placeholder="Min" min="0" step="1">
-          <input type="number" id="maxPriceInput" class="input" placeholder="Max" min="0" step="1">
+          <input type="number" id="minPriceInput" class="input" placeholder="Min" min="0" step="1" aria-label="Minimum price">
+          <input type="number" id="maxPriceInput" class="input" placeholder="Max" min="0" step="1" aria-label="Maximum price">
         </div>
         <button type="button" id="applyPriceBtn" class="btn btn--outline btn--sm btn--full" style="margin-top:10px;">Apply Price</button>
       </div>

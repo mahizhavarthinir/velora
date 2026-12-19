@@ -10,6 +10,8 @@ from models.extras import (
     GiftCard,
     Notification,
     ReturnRequest,
+    SupportConversation,
+    SupportMessage,
     SupportTicket,
     WishlistItem,
 )
@@ -629,19 +631,23 @@ def api_notification_preferences():
     ), 200
 
 
-# ----------------- Customer Support -----------------
+# ----------------- Customer Support & Messaging -----------------
 @features_bp.route("/api/support", methods=["POST"])
 def api_create_support_ticket():
+    from services.notification_service import notify_owners_of_customer_message
+
     user = get_current_user()
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or (user.name if user else "")).strip()
     email = (data.get("email") or (user.email if user else "")).strip().lower()
     subject = (data.get("subject") or "").strip()
     message = (data.get("message") or "").strip()
+    order_number = (data.get("order_number") or "").strip()[:60] or None
 
     if len(name) < 2 or "@" not in email or len(subject) < 3 or len(message) < 10:
         return jsonify({"error": "Please fill in your name, email, subject, and message (10+ characters)."}), 400
 
+    now = datetime.now(timezone.utc)
     ticket = SupportTicket(
         user_id=user.id if user else None,
         name=name,
@@ -650,11 +656,157 @@ def api_create_support_ticket():
         message=message,
     )
     db.session.add(ticket)
+
+    conv = SupportConversation(
+        user_id=user.id if user else None,
+        customer_name=name,
+        customer_email=email,
+        subject=subject,
+        order_number=order_number,
+        status="Open",
+        unread_by_admin=True,
+        unread_by_customer=False,
+        last_message_preview=message[:240],
+        last_message_at=now,
+    )
+    db.session.add(conv)
+    db.session.flush()
+
+    msg_row = SupportMessage(
+        conversation_id=conv.id,
+        sender_user_id=user.id if user else None,
+        sender_role="customer",
+        sender_name=name,
+        body=message,
+    )
+    db.session.add(msg_row)
     db.session.commit()
+
+    owner_alert = notify_owners_of_customer_message(conv, msg_row)
     return jsonify(
         {
             "message": "Your support request has been received. Our concierge team will respond shortly.",
             "ticket": ticket.to_dict(),
+            "conversation": conv.to_dict(include_messages=True),
+            "owner_notified": owner_alert,
+        }
+    ), 201
+
+
+@features_bp.route("/api/support/conversations", methods=["GET", "POST"])
+@login_required
+def api_customer_conversations():
+    from services.notification_service import notify_owners_of_customer_message
+
+    user = get_current_user()
+    if request.method == "GET":
+        rows = (
+            SupportConversation.query.filter_by(user_id=user.id)
+            .order_by(SupportConversation.last_message_at.desc())
+            .all()
+        )
+        unread_count = sum(1 for r in rows if r.unread_by_customer)
+        return jsonify(
+            {
+                "conversations": [r.to_dict() for r in rows],
+                "unread_count": unread_count,
+            }
+        ), 200
+
+    data = request.get_json(silent=True) or {}
+    subject = (data.get("subject") or "").strip()
+    body = (data.get("message") or data.get("body") or "").strip()
+    order_number = (data.get("order_number") or "").strip()[:60] or None
+    if len(subject) < 3 or len(body) < 3:
+        return jsonify({"error": "Subject (3+ chars) and message (3+ chars) are required."}), 400
+
+    now = datetime.now(timezone.utc)
+    conv = SupportConversation(
+        user_id=user.id,
+        customer_name=user.name,
+        customer_email=user.email,
+        subject=subject[:180],
+        order_number=order_number,
+        status="Open",
+        unread_by_admin=True,
+        unread_by_customer=False,
+        last_message_preview=body[:240],
+        last_message_at=now,
+    )
+    db.session.add(conv)
+    db.session.flush()
+    msg_row = SupportMessage(
+        conversation_id=conv.id,
+        sender_user_id=user.id,
+        sender_role="customer",
+        sender_name=user.name,
+        body=body,
+    )
+    db.session.add(msg_row)
+    db.session.commit()
+    owner_alert = notify_owners_of_customer_message(conv, msg_row)
+    return jsonify(
+        {
+            "message": "Conversation started. You will be notified when VELORA replies.",
+            "conversation": conv.to_dict(include_messages=True),
+            "owner_notified": owner_alert,
+        }
+    ), 201
+
+
+@features_bp.route("/api/support/conversations/<int:conv_id>", methods=["GET"])
+@login_required
+def api_customer_conversation_detail(conv_id: int):
+    user = get_current_user()
+    conv = db.session.get(SupportConversation, conv_id)
+    if not conv:
+        return jsonify({"error": "Conversation not found."}), 404
+    if conv.user_id != user.id and user.role != "admin":
+        return jsonify({"error": "Access denied."}), 403
+    if conv.user_id == user.id and conv.unread_by_customer:
+        conv.unread_by_customer = False
+        db.session.commit()
+    return jsonify({"conversation": conv.to_dict(include_messages=True)}), 200
+
+
+@features_bp.route("/api/support/conversations/<int:conv_id>/reply", methods=["POST"])
+@login_required
+def api_customer_conversation_reply(conv_id: int):
+    from services.notification_service import notify_owners_of_customer_message
+
+    user = get_current_user()
+    conv = db.session.get(SupportConversation, conv_id)
+    if not conv:
+        return jsonify({"error": "Conversation not found."}), 404
+    if conv.user_id != user.id:
+        return jsonify({"error": "Access denied."}), 403
+
+    data = request.get_json(silent=True) or {}
+    body = (data.get("message") or data.get("body") or "").strip()
+    if len(body) < 2:
+        return jsonify({"error": "Reply message cannot be empty."}), 400
+
+    msg_row = SupportMessage(
+        conversation_id=conv.id,
+        sender_user_id=user.id,
+        sender_role="customer",
+        sender_name=user.name,
+        body=body,
+    )
+    conv.status = "Open"
+    conv.resolved_at = None
+    conv.unread_by_admin = True
+    conv.unread_by_customer = False
+    conv.last_message_preview = body[:240]
+    conv.last_message_at = datetime.now(timezone.utc)
+    db.session.add(msg_row)
+    db.session.commit()
+    owner_alert = notify_owners_of_customer_message(conv, msg_row)
+    return jsonify(
+        {
+            "message": "Reply sent to VELORA Support.",
+            "conversation": conv.to_dict(include_messages=True),
+            "owner_notified": owner_alert,
         }
     ), 201
 

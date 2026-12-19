@@ -498,6 +498,95 @@ class SupportTicket(db.Model):
         }
 
 
+CONVERSATION_STATUSES = ("Open", "Replied", "Resolved")
+
+
+class SupportConversation(db.Model):
+    __tablename__ = "support_conversations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_name = db.Column(db.String(120), nullable=False)
+    customer_email = db.Column(db.String(180), nullable=False, index=True)
+    subject = db.Column(db.String(180), nullable=False)
+    order_number = db.Column(db.String(60), nullable=True)
+    status = db.Column(db.String(30), nullable=False, default="Open", index=True)
+    unread_by_admin = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    unread_by_customer = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    last_message_preview = db.Column(db.String(260), nullable=True)
+    last_message_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+    )
+    resolved_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    messages = db.relationship(
+        "SupportMessage",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="SupportMessage.id.asc()",
+    )
+
+    def to_dict(self, include_messages: bool = False) -> dict:
+        data = {
+            "id": self.id,
+            "user_id": self.user_id,
+            "customer_name": self.customer_name,
+            "customer_email": self.customer_email,
+            "subject": self.subject,
+            "order_number": self.order_number or "",
+            "status": self.status,
+            "unread_by_admin": bool(self.unread_by_admin),
+            "unread_by_customer": bool(self.unread_by_customer),
+            "last_message_preview": self.last_message_preview or "",
+            "last_message_at": self.last_message_at.isoformat() if self.last_message_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "message_count": len(self.messages),
+        }
+        if include_messages:
+            data["messages"] = [m.to_dict() for m in self.messages]
+        return data
+
+
+class SupportMessage(db.Model):
+    __tablename__ = "support_messages"
+
+    id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("support_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sender_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    sender_role = db.Column(db.String(30), nullable=False, default="customer")
+    sender_name = db.Column(db.String(120), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    conversation = db.relationship("SupportConversation", back_populates="messages")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "conversation_id": self.conversation_id,
+            "sender_user_id": self.sender_user_id,
+            "sender_role": self.sender_role,
+            "sender_name": self.sender_name,
+            "body": self.body,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class OtpVerification(db.Model):
     __tablename__ = "otp_verifications"
 

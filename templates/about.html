@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}About VELORA — Discover More. Shop Better.{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'About VELORA', 'url': None}],
+  back_url=url_for('products.home_page'),
+  next_url=url_for('products.shop_page'),
+  next_label='Explore Catalogue'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">Our Philosophy</span>

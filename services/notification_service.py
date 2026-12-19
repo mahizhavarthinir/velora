@@ -938,3 +938,99 @@ def retry_outbox_entry(outbox_id: int) -> NotificationOutbox:
             return entry
 
     return process_outbox_entry(entry.id) or entry
+
+
+def notify_owners_of_customer_message(conversation, message_row) -> dict:
+    """Create unread in-app notifications for owner/admin users and attempt optional configured SMTP email."""
+    admins = User.query.filter_by(role="admin", is_active=True).all()
+    preview = (message_row.body or "")[:140]
+    notified_admin_ids = []
+    for adm in admins:
+        notif = Notification(
+            user_id=adm.id,
+            title=f"New customer message: {conversation.subject}"[:180],
+            message=f"{conversation.customer_name} ({mask_email(conversation.customer_email)}): {preview}"[:380],
+            category="support",
+            link="/admin/messages",
+            is_read=False,
+        )
+        db.session.add(notif)
+        notified_admin_ids.append(adm.id)
+
+    # Optional owner email if SMTP is genuinely configured (never fake delivery when unconfigured)
+    email_status = "skipped_unconfigured"
+    email_readiness = get_email_readiness()
+    owner_email = (current_app.config.get("EMAIL_FROM_ADDRESS") or "").strip()
+    if admins and admins[0].email:
+        owner_email = admins[0].email
+    if email_readiness.get("smtp_configured") and owner_email:
+        status, resp_msg, err_msg = _send_email_via_smtp(
+            recipient_email=owner_email,
+            subject=f"[VELORA Inbox] New message from {conversation.customer_name}: {conversation.subject}"[:180],
+            body_text=(
+                f"Conversation #{conversation.id}\n"
+                f"From: {conversation.customer_name} ({conversation.customer_email})\n"
+                f"Subject: {conversation.subject}\n"
+                f"Order: {conversation.order_number or 'N/A'}\n\n"
+                f"Message:\n{message_row.body}\n\n"
+                "Open /admin/messages to reply."
+            ),
+        )
+        email_status = status
+        outbox = NotificationOutbox(
+            user_id=admins[0].id if admins else None,
+            event_type="owner_support_alert",
+            category="support",
+            channel="email",
+            idempotency_key=f"owner-msg-alert-{conversation.id}-{message_row.id}",
+            recipient_masked=mask_email(owner_email),
+            subject=f"[VELORA Inbox] {conversation.subject}"[:180],
+            payload_json=json.dumps({"conversation_id": conversation.id, "message_id": message_row.id}),
+            status=status,
+            provider_name=email_readiness.get("provider", "smtp"),
+            provider_response=(resp_msg or "")[:290] or None,
+            failure_reason=(err_msg or "")[:290] or None,
+            delivered_at=None,
+        )
+        db.session.add(outbox)
+    db.session.commit()
+    return {"notified_admins": len(notified_admin_ids), "email_status": email_status}
+
+
+def notify_customer_of_owner_reply(conversation, message_row, resolved: bool = False) -> None:
+    """Create persistent customer in-app alert and queued outbox record when owner replies or resolves."""
+    if not conversation.user_id:
+        return
+    title = (
+        f"Support conversation resolved: {conversation.subject}"
+        if resolved
+        else f"Owner replied: {conversation.subject}"
+    )
+    msg_text = (
+        f"Our VELORA team marked your conversation (#{conversation.id}) as Resolved."
+        if resolved
+        else f"{message_row.sender_name}: {(message_row.body or '')[:220]}"
+    )
+    notif = Notification(
+        user_id=conversation.user_id,
+        title=title[:180],
+        message=msg_text[:380],
+        category="support",
+        link="/support",
+        is_read=False,
+    )
+    db.session.add(notif)
+    outbox = NotificationOutbox(
+        user_id=conversation.user_id,
+        event_type="support_owner_resolved" if resolved else "support_owner_reply",
+        category="support",
+        channel="in_app",
+        idempotency_key=f"cust-support-{conversation.id}-{message_row.id if message_row else 'resolved'}",
+        recipient_masked=mask_email(conversation.customer_email),
+        subject=title[:180],
+        payload_json=json.dumps({"conversation_id": conversation.id}),
+        status="in_app_created",
+        provider_name="internal",
+    )
+    db.session.add(outbox)
+    db.session.commit()

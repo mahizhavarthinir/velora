@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Shopping Cart — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Shop', 'url': url_for('products.shop_page')}, {'label': 'Shopping Cart', 'url': None}],
+  back_url=url_for('products.shop_page'),
+  next_url=url_for('orders.checkout_page'),
+  next_label='Proceed to Checkout'
+) }}
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">Shopping Cart</h1>

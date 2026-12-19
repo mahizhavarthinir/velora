@@ -12,6 +12,8 @@ from models.extras import (
     Notification,
     RecentlyViewed,
     SupportTicket,
+    SupportConversation,
+    SupportMessage,
     AuditLog,
 )
 from models.operations import (
@@ -44,6 +46,8 @@ __all__ = [
     "Notification",
     "RecentlyViewed",
     "SupportTicket",
+    "SupportConversation",
+    "SupportMessage",
     "AuditLog",
     "Supplier",
     "FulfillmentCenter",

@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Order Confirmed — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Orders', 'url': url_for('orders.orders_page')}, {'label': 'Order Confirmed', 'url': None}],
+  back_url=url_for('orders.orders_page'),
+  next_url=url_for('products.shop_page'),
+  next_label='Continue Shopping'
+) }}
 <section class="celebration-stage">
   <canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
 

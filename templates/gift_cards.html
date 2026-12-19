@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}VELORA Gift Cards — Share Joy{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Gift Cards', 'url': None}],
+  back_url=url_for('products.shop_page'),
+  next_url=url_for('orders.checkout_page'),
+  next_label='Redeem at Checkout'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">Digital Gifting</span>
@@ -53,7 +60,7 @@
       <div class="card-panel">
         <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:12px;">Check Gift Card Balance</h2>
         <form id="gcCheckForm" style="display:flex; gap:10px;">
-          <input type="text" id="gcCheckInput" class="input" placeholder="Enter code (e.g. VLR-GIFT-50)" style="text-transform:uppercase;">
+          <input type="text" id="gcCheckInput" class="input" placeholder="Enter code (e.g. VLR-GIFT-50)" aria-label="Gift card code" style="text-transform:uppercase;">
           <button type="submit" class="btn btn--dark">Check</button>
         </form>
         <div id="gcCheckOutput" style="margin-top:12px; font-size:0.9rem;"></div>

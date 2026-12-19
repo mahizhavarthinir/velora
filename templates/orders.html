@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}My Orders — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'My Account', 'url': url_for('features.account_page')}, {'label': 'My Orders', 'url': None}],
+  back_url=url_for('features.account_page'),
+  next_url=url_for('products.shop_page'),
+  next_label='Continue Shopping'
+) }}
 <section class="page-hero">
   <div class="container">
     <h1 class="page-hero__title">My Orders &amp; Tracking</h1>

@@ -1,12 +1,81 @@
 {% extends "base.html" %}
-{% block title %}Support &amp; FAQ — VELORA{% endblock %}
+{% from "_page_nav.html" import page_nav %}
+{% block title %}Support &amp; Message Centre — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Support & Messages', 'url': None}],
+  back_url=url_for('features.account_page') if current_user else url_for('products.home_page'),
+  next_url=url_for('features.notifications_page') if current_user else url_for('products.shop_page'),
+  next_label='Notifications' if current_user else 'Explore Shop'
+) }}
+
 <section class="page-hero">
   <div class="container">
-    <span class="section__eyebrow">Customer Care</span>
-    <h1 class="page-hero__title">Support &amp; Frequently Asked Questions</h1>
-    <p class="page-hero__subtitle">Answers on delivery, coupons, loyalty points, returns, and order tracking.</p>
+    <span class="section__eyebrow">Customer Care &amp; Direct Inbox</span>
+    <h1 class="page-hero__title">Support &amp; Message Centre</h1>
+    <p class="page-hero__subtitle">Answers on delivery, coupons, loyalty points, returns, and direct conversations with the VELORA owner team.</p>
+  </div>
+</section>
+
+<!-- Customer-to-Owner Conversation Inbox -->
+<section class="section section--tight">
+  <div class="container">
+    <div class="card-panel" style="margin-bottom:24px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px;">
+        <div>
+          <span class="section__eyebrow" style="margin-bottom:2px;">Direct Messaging</span>
+          <h2 style="font-size:1.28rem; font-weight:800; margin:0;">Your Support Conversations</h2>
+        </div>
+        {% if current_user %}
+        <span class="pill pill--flash" id="custUnreadMsgBadge">Loading conversations...</span>
+        {% else %}
+        <a href="{{ url_for('auth.login_page', next='/support') }}" class="btn btn--primary btn--sm">Sign In for Conversation History</a>
+        {% endif %}
+      </div>
+
+      {% if current_user %}
+      <div class="support-msg-layout">
+        <div>
+          <div id="custConvList" class="support-conv-list">
+            <div style="color:var(--muted); font-size:0.86rem;">Loading your conversations...</div>
+          </div>
+        </div>
+
+        <div>
+          <div id="custConvEmptyPrompt" class="empty-state" style="padding:28px 18px;">
+            <h3 class="empty-state__title" style="font-size:1.05rem;">Select a conversation or send a message below</h3>
+            <p class="empty-state__text" style="margin-bottom:0;">Owner replies appear here in real time alongside your notification alerts.</p>
+          </div>
+
+          <div id="custConvActiveWrap" style="display:none;">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+              <div>
+                <h3 id="custConvTitle" style="font-size:1.06rem; font-weight:800; margin:0;">Subject</h3>
+                <div id="custConvMeta" style="font-size:0.8rem; color:var(--muted);"></div>
+              </div>
+              <span id="custConvStatusBadge" class="pill pill--new">Open</span>
+            </div>
+
+            <div id="custConvThread" class="support-msg-thread"></div>
+
+            <form id="custReplyForm" style="display:grid; gap:10px;" novalidate>
+              <label class="form-label" for="custReplyBody" style="margin:0;">Reply to VELORA Team</label>
+              <textarea id="custReplyBody" class="textarea" rows="2" placeholder="Write a follow-up message..." required></textarea>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                <span class="form-error" id="custReplyError" style="margin:0;"></span>
+                <button type="submit" class="btn btn--primary btn--sm" id="custReplySubmitBtn">Send Reply</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+      {% else %}
+      <p style="margin:0; font-size:0.9rem; color:var(--muted);">
+        Sign in to view ongoing message threads, status updates, and replies from the store owner — or submit a public concierge inquiry using the form below.
+      </p>
+      {% endif %}
+    </div>
   </div>
 </section>
 
@@ -14,20 +83,20 @@
   <div class="container about-grid" style="align-items:start;">
     <div class="card-panel">
       <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:14px;">Frequently Asked Questions</h2>
-      <input type="search" id="faqSearch" class="input" placeholder="Filter questions..." style="margin-bottom:16px;">
+      <input type="search" id="faqSearch" class="input" placeholder="Filter questions..." aria-label="Filter FAQ questions" style="margin-bottom:16px;">
 
       <div id="faqList" style="display:flex; flex-direction:column; gap:10px;">
         <details class="faq-item" open style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
           <summary style="font-weight:700; cursor:pointer;">How do I track or cancel my order?</summary>
-          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Open <a href="/orders" style="color:var(--coral); font-weight:600;">My Orders</a> to view the 5-step live tracking timeline, download your PDF invoice, or cancel Pending/Confirmed orders directly.</p>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Open <a href="/orders" style="color:var(--coral); font-weight:600;">My Orders</a> to view the live tracking timeline, download your PDF invoice, or cancel Pending/Confirmed orders directly.</p>
         </details>
         <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
           <summary style="font-weight:700; cursor:pointer;">Which promo coupons and gift cards can I test?</summary>
-          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Try <strong>VELORA10</strong> (10% off $40+), <strong>WELCOME20</strong> ($20 off $100+), <strong>FLASH15</strong> (15% off $150+), or demo gift card <strong>VLR-GIFT-50</strong>.</p>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">Try <strong>VELORA10</strong> (10% off), <strong>WELCOME20</strong>, or demo gift card <strong>VLR-GIFT-50</strong> at checkout.</p>
         </details>
         <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
           <summary style="font-weight:700; cursor:pointer;">How do VELORA Loyalty Points work?</summary>
-          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">You earn 1 point per $1 spent on every order. Every 100 points can be redeemed for $5.00 off at checkout.</p>
+          <p style="margin:8px 0 0; font-size:0.88rem; color:var(--muted);">You earn points on eligible orders. Every 100 points can be redeemed for &#8377;100 off at checkout.</p>
         </details>
         <details class="faq-item" style="border:1px solid var(--border); border-radius:10px; padding:12px 14px;">
           <summary style="font-weight:700; cursor:pointer;">How do returns and refunds work?</summary>
@@ -47,16 +116,22 @@
           <label class="form-label" for="supEmail">Email Address</label>
           <input type="email" id="supEmail" class="input" value="{{ current_user.email if current_user else '' }}" required>
         </div>
-        <div class="form-group">
-          <label class="form-label" for="supSubject">Subject</label>
-          <input type="text" id="supSubject" class="input" placeholder="Delivery inquiry, sizing, order help..." required>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="supSubject">Subject</label>
+            <input type="text" id="supSubject" class="input" placeholder="Delivery inquiry, sizing, order help..." required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="supOrderNumber">Order Number (Optional)</label>
+            <input type="text" id="supOrderNumber" class="input" placeholder="e.g. VLR-20261219-001">
+          </div>
         </div>
         <div class="form-group">
           <label class="form-label" for="supMessage">Message</label>
-          <textarea id="supMessage" class="textarea" rows="4" required></textarea>
+          <textarea id="supMessage" class="textarea" rows="4" placeholder="Describe how our team can help (10+ characters)..." required></textarea>
         </div>
         <div class="form-error" id="supError" style="margin-bottom:10px;"></div>
-        <button type="submit" class="btn btn--primary btn--full">Submit Support Request</button>
+        <button type="submit" class="btn btn--primary btn--full" id="supSubmitBtn">Send Message to VELORA Owner</button>
       </form>
       <div id="supSuccess" style="margin-top:12px;"></div>
     </div>
@@ -67,6 +142,9 @@
 {% block extra_js %}
 <script>
 document.addEventListener("DOMContentLoaded", () => {
+  const esc = (v) => window.VeloraUI ? window.VeloraUI.escapeHtml(v) : String(v || "");
+  let activeConvId = null;
+
   document.getElementById("faqSearch").addEventListener("input", (e) => {
     const q = e.target.value.toLowerCase();
     document.querySelectorAll(".faq-item").forEach((el) => {
@@ -74,31 +152,136 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  async function loadConversations(selectId = null) {
+    const listEl = document.getElementById("custConvList");
+    const badgeEl = document.getElementById("custUnreadMsgBadge");
+    if (!listEl) return;
+    const res = await fetch("/api/support/conversations");
+    if (!res.ok) return;
+    const data = await res.json();
+    const rows = data.conversations || [];
+    if (badgeEl) {
+      badgeEl.textContent = `${data.unread_count || 0} Unread Replies · ${rows.length} Total`;
+    }
+    if (!rows.length) {
+      listEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">No conversations yet. Send a message on the right to start one.</div>`;
+      return;
+    }
+    listEl.innerHTML = rows.map((c) => `
+      <button type="button" class="support-conv-item ${c.id === activeConvId ? "is-active" : ""}" data-conv-id="${c.id}">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+          <strong style="font-size:0.9rem; color:var(--charcoal);">${esc(c.subject)}</strong>
+          <span class="pill ${c.unread_by_customer ? "pill--flash" : "pill--new"}" style="font-size:0.7rem;">
+            ${c.unread_by_customer ? "New Reply" : esc(c.status)}
+          </span>
+        </div>
+        <div style="font-size:0.8rem; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(c.last_message_preview)}</div>
+      </button>
+    `).join("");
+
+    const targetId = selectId || activeConvId || rows[0].id;
+    if (targetId) await openConversation(targetId);
+  }
+
+  async function openConversation(convId) {
+    activeConvId = Number(convId);
+    document.querySelectorAll(".support-conv-item").forEach((el) => {
+      el.classList.toggle("is-active", Number(el.dataset.convId) === activeConvId);
+    });
+    const res = await fetch(`/api/support/conversations/${activeConvId}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const c = data.conversation;
+    document.getElementById("custConvEmptyPrompt").style.display = "none";
+    document.getElementById("custConvActiveWrap").style.display = "block";
+    document.getElementById("custConvTitle").textContent = c.subject;
+    document.getElementById("custConvMeta").textContent = `Conversation #${c.id}${c.order_number ? " · Order " + c.order_number : ""} · Status: ${c.status}`;
+    document.getElementById("custConvStatusBadge").textContent = c.status;
+
+    const threadEl = document.getElementById("custConvThread");
+    threadEl.innerHTML = (c.messages || []).map((m) => `
+      <div class="msg-bubble ${m.sender_role === "admin" ? "msg-bubble--admin" : "msg-bubble--customer"}">
+        <div style="font-size:0.74rem; font-weight:700; color:var(--muted); margin-bottom:4px;">
+          ${esc(m.sender_name)} (${m.sender_role === "admin" ? "VELORA Owner" : "You"})
+        </div>
+        <div>${esc(m.body)}</div>
+      </div>
+    `).join("");
+    threadEl.scrollTop = threadEl.scrollHeight;
+  }
+
+  document.getElementById("custConvList")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".support-conv-item");
+    if (btn) openConversation(btn.dataset.convId);
+  });
+
+  document.getElementById("custReplyForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeConvId) return;
+    const errEl = document.getElementById("custReplyError");
+    const bodyEl = document.getElementById("custReplyBody");
+    errEl.textContent = "";
+    const msg = bodyEl.value.trim();
+    if (msg.length < 2) {
+      errEl.textContent = "Please write a reply first.";
+      return;
+    }
+    const res = await fetch(`/api/support/conversations/${activeConvId}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      errEl.textContent = d.error || "Could not send reply.";
+      return;
+    }
+    bodyEl.value = "";
+    if (window.VeloraUI) window.VeloraUI.toast("Reply sent to VELORA owner.", "success");
+    await loadConversations(activeConvId);
+  });
+
   document.getElementById("supportForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const errEl = document.getElementById("supError");
     const okEl = document.getElementById("supSuccess");
+    const btn = document.getElementById("supSubmitBtn");
     errEl.textContent = "";
     okEl.innerHTML = "";
+    if (btn) btn.disabled = true;
 
-    const res = await fetch("/api/support", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: document.getElementById("supName").value.trim(),
-        email: document.getElementById("supEmail").value.trim(),
-        subject: document.getElementById("supSubject").value.trim(),
-        message: document.getElementById("supMessage").value.trim(),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      errEl.textContent = data.error || "Could not submit message.";
-      return;
+    try {
+      const res = await fetch("/api/support", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("supName").value.trim(),
+          email: document.getElementById("supEmail").value.trim(),
+          subject: document.getElementById("supSubject").value.trim(),
+          order_number: document.getElementById("supOrderNumber").value.trim(),
+          message: document.getElementById("supMessage").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Could not send message.";
+        return;
+      }
+      okEl.innerHTML = `<div class="stock-status stock-status--in">${esc(data.message)}</div>`;
+      document.getElementById("supSubject").value = "";
+      document.getElementById("supOrderNumber").value = "";
+      document.getElementById("supMessage").value = "";
+      if (data.conversation && document.getElementById("custConvList")) {
+        await loadConversations(data.conversation.id);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
-    e.target.reset();
-    okEl.innerHTML = `<div style="padding:12px; border-radius:8px; background:var(--success-soft); color:var(--success); font-size:0.88rem;">${window.VeloraUI.escapeHtml(data.message)}</div>`;
   });
+
+  if (document.body.dataset.authenticated === "true") {
+    loadConversations();
+  }
 });
 </script>
 {% endblock %}

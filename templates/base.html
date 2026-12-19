@@ -14,6 +14,7 @@
   {% block extra_css %}{% endblock %}
 </head>
 <body
+  id="top"
   data-authenticated="{{ 'true' if current_user else 'false' }}"
   data-user-role="{{ current_user.role if current_user else 'guest' }}"
   data-user-name="{{ current_user.name if current_user else '' }}"
@@ -22,6 +23,7 @@
   data-currency="{{ active_currency or 'INR' }}"
   data-fx-usd="{{ fx_rate_usd or 0.011 }}"
 >
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <div class="announcement-bar">
     Use code <strong>VELORA10</strong> for 10% off &middot; Free express delivery above <strong class="js-price" data-inr="999">{{ format_price(999) }}</strong> &middot; <a href="{{ url_for('features.gift_cards_page') }}" style="text-decoration:underline;">Shop Gift Cards</a>
   </div>
@@ -225,27 +227,31 @@
 
     <div class="mobile-nav" id="mobileNav">
       <ul class="mobile-nav__list">
-        <li><a href="{{ url_for('products.home_page') }}" class="mobile-nav__link">Home</a></li>
-        <li><a href="{{ url_for('products.shop_page') }}" class="mobile-nav__link">Shop All</a></li>
-        <li><a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="mobile-nav__link">Flash Deals</a></li>
-        <li><a href="{{ url_for('features.gift_cards_page') }}" class="mobile-nav__link">Gift Cards</a></li>
-        <li><a href="{{ url_for('features.compare_page') }}" class="mobile-nav__link">Compare Products</a></li>
-        <li><a href="{{ url_for('features.support_page') }}" class="mobile-nav__link">Support &amp; FAQ</a></li>
-        <li><a href="{{ url_for('products.about_page') }}" class="mobile-nav__link">About VELORA</a></li>
+        <li><a href="{{ url_for('products.home_page') }}" class="mobile-nav__link {% if request.endpoint == 'products.home_page' %}is-active{% endif %}">Home</a></li>
+        <li><a href="{{ url_for('products.shop_page') }}" class="mobile-nav__link {% if request.endpoint == 'products.shop_page' and request.args.get('flash_sale') != 'true' %}is-active{% endif %}">Shop All</a></li>
+        <li><a href="{{ url_for('beauty.beauty_hub_page') }}" class="mobile-nav__link {% if request.endpoint == 'beauty.beauty_hub_page' %}is-active{% endif %}">Beauty &amp; Care</a></li>
+        <li><a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="mobile-nav__link {% if request.args.get('flash_sale') == 'true' %}is-active{% endif %}">Flash Deals</a></li>
+        <li><a href="{{ url_for('features.gift_cards_page') }}" class="mobile-nav__link {% if request.endpoint == 'features.gift_cards_page' %}is-active{% endif %}">Gift Cards</a></li>
+        <li><a href="{{ url_for('features.compare_page') }}" class="mobile-nav__link {% if request.endpoint == 'features.compare_page' %}is-active{% endif %}">Compare Products</a></li>
+        <li><a href="{{ url_for('features.support_page') }}" class="mobile-nav__link {% if request.endpoint == 'features.support_page' %}is-active{% endif %}">Support &amp; Messages</a></li>
+        <li><a href="{{ url_for('products.about_page') }}" class="mobile-nav__link {% if request.endpoint == 'products.about_page' %}is-active{% endif %}">About VELORA</a></li>
         {% if current_user %}
-        <li><a href="{{ url_for('features.account_page') }}" class="mobile-nav__link">My Account &amp; Notifications</a></li>
-        <li><a href="{{ url_for('orders.orders_page') }}" class="mobile-nav__link">My Orders</a></li>
+        <li><a href="{{ url_for('features.account_page') }}" class="mobile-nav__link {% if request.endpoint == 'features.account_page' %}is-active{% endif %}">My Account &amp; Addresses</a></li>
+        <li><a href="{{ url_for('features.notifications_page') }}" class="mobile-nav__link {% if request.endpoint == 'features.notifications_page' %}is-active{% endif %}">Notifications{% if unread_notifications %} ({{ unread_notifications }}){% endif %}</a></li>
+        <li><a href="{{ url_for('orders.orders_page') }}" class="mobile-nav__link {% if request.endpoint == 'orders.orders_page' %}is-active{% endif %}">My Orders</a></li>
         {% if current_user.role == 'admin' %}
-        <li><a href="{{ url_for('admin.dashboard_page') }}" class="mobile-nav__link">Admin Dashboard</a></li>
+        <li><a href="{{ url_for('admin.dashboard_page') }}" class="mobile-nav__link">Admin Dashboard{% if admin_unread_messages %} ({{ admin_unread_messages }} new){% endif %}</a></li>
+        {% elif current_user.role == 'delivery_partner' %}
+        <li><a href="{{ url_for('operations.delivery_partner_page') }}" class="mobile-nav__link {% if request.endpoint == 'operations.delivery_partner_page' %}is-active{% endif %}">Delivery Partner Portal</a></li>
         {% endif %}
         {% else %}
-        <li><a href="{{ url_for('auth.login_page') }}" class="mobile-nav__link">Sign In / Register</a></li>
+        <li><a href="{{ url_for('auth.login_page') }}" class="mobile-nav__link {% if request.endpoint == 'auth.login_page' %}is-active{% endif %}">Sign In / Register</a></li>
         {% endif %}
       </ul>
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     {% block content %}{% endblock %}
   </main>
 

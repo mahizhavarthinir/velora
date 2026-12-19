@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_page_nav.html" import page_nav %}
 {% block title %}Notification Centre &amp; Preferences — VELORA{% endblock %}
 
 {% block content %}
+{{ page_nav(
+  [{'label': 'Home', 'url': url_for('products.home_page')}, {'label': 'Account', 'url': url_for('features.account_page')}, {'label': 'Notifications', 'url': None}],
+  back_url=url_for('features.account_page'),
+  next_url=url_for('features.support_page'),
+  next_label='Support & Messages'
+) }}
 <section class="page-hero">
   <div class="container">
     <span class="section__eyebrow">Communication Hub</span>
@@ -12,9 +19,9 @@
 
 <section class="section section--tight">
   <div class="container">
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:24px; align-items:start;">
+    <div class="notif-centre-grid">
       <!-- Notifications History -->
-      <div class="card-panel" style="grid-column:span 2 / auto;">
+      <div class="card-panel">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
           <div>
             <h2 style="font-size:1.25rem; font-weight:800; margin:0;">
@@ -22,7 +29,7 @@
             </h2>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <select id="centreCatFilter" class="select" style="min-width:150px;">
+            <select id="centreCatFilter" class="select" aria-label="Filter notifications by category" style="min-width:150px;">
               <option value="all">All Categories</option>
               <option value="order">Orders &amp; Delivery</option>
               <option value="payment">Payments</option>

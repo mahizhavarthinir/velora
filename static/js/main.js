@@ -692,9 +692,29 @@
     const mobileNav = document.getElementById("mobileNav");
     if (mobileBtn && mobileNav) {
       mobileBtn.addEventListener("click", () => {
-        mobileNav.classList.toggle("is-open");
+        const isOpen = mobileNav.classList.toggle("is-open");
+        mobileBtn.setAttribute("aria-expanded", String(isOpen));
       });
     }
+
+    // Universal safe Back button with same-origin referrer check and fallback URL
+    document.querySelectorAll(".js-safe-back").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fallback = btn.dataset.fallback || "/";
+        try {
+          if (window.history.length > 1 && document.referrer) {
+            const ref = new URL(document.referrer);
+            if (ref.origin === window.location.origin && ref.href !== window.location.href) {
+              window.history.back();
+              return;
+            }
+          }
+        } catch (err) {
+          // Safe fallback handled below
+        }
+        window.location.href = fallback;
+      });
+    });
 
     // Account & Notification Dropdowns
     const accountBtn = document.getElementById("accountMenuBtn");

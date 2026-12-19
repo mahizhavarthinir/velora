@@ -1,0 +1,157 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}GST Settings &amp; System Diagnostics — VELORA Admin{% endblock %}
+{% block page_heading %}GST Configuration &amp; System Diagnostics{% endblock %}
+
+{% block admin_content %}
+<div class="admin-grid-2" style="margin-bottom:24px;">
+  <!-- Store GST Settings -->
+  <div class="card-panel">
+    <h2 style="font-size:1.12rem; font-weight:800; margin-bottom:10px;">Store GST &amp; Tax Settings</h2>
+    <p style="font-size:0.84rem; color:var(--muted); margin-bottom:16px;">
+      Configure your seller state, GSTIN, default fallback rate, and inclusive vs. exclusive tax mode. Products without an explicit HSN/GST rate remain transparently marked unverified.
+    </p>
+    <form id="adminTaxForm" novalidate>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="taxSellerState">Seller State</label>
+          <input type="text" id="taxSellerState" class="input" required placeholder="e.g. Karnataka">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="taxSellerGstin">Seller GSTIN (15-char optional)</label>
+          <input type="text" id="taxSellerGstin" class="input" maxlength="20" placeholder="Leave blank if unregistered">
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="taxDefaultRate">Default GST Rate (%)</label>
+          <input type="number" id="taxDefaultRate" class="input" min="0" max="28" step="0.01">
+        </div>
+        <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:8px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+            <input type="checkbox" id="taxPricesInclusive">
+            <span>Catalog prices are GST-inclusive</span>
+          </label>
+        </div>
+      </div>
+      <div id="taxFormMsg" style="font-size:0.84rem; margin-bottom:10px;"></div>
+      <button type="submit" class="btn btn--primary btn--sm">Save GST Settings</button>
+    </form>
+  </div>
+
+  <!-- Live Operational Diagnostics -->
+  <div class="card-panel">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+      <h2 style="font-size:1.12rem; font-weight:800; margin:0;">Live System Diagnostics</h2>
+      <button type="button" id="refreshDiagBtn" class="btn btn--outline btn--sm">Refresh</button>
+    </div>
+    <div id="diagPanelBody" style="font-size:0.86rem; color:var(--muted); display:grid; gap:8px;">
+      Loading diagnostics...
+    </div>
+  </div>
+</div>
+
+<!-- Quick SKU Tax Override -->
+<div class="card-panel">
+  <h2 style="font-size:1.1rem; font-weight:800; margin-bottom:8px;">Per-Product HSN &amp; GST Configuration</h2>
+  <form id="prodTaxForm" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; align-items:end;" novalidate>
+    <div>
+      <label class="form-label" for="ptProductId">Product ID *</label>
+      <input type="number" id="ptProductId" class="input" min="1" required placeholder="e.g. 1">
+    </div>
+    <div>
+      <label class="form-label" for="ptHsn">HSN Code</label>
+      <input type="text" id="ptHsn" class="input" maxlength="20" placeholder="e.g. 330499">
+    </div>
+    <div>
+      <label class="form-label" for="ptRate">GST Rate (%)</label>
+      <input type="number" id="ptRate" class="input" min="0" max="28" step="0.01" placeholder="e.g. 18">
+    </div>
+    <label style="display:flex; align-items:center; gap:8px; padding-bottom:10px; font-size:0.86rem;">
+      <input type="checkbox" id="ptInclusive" checked>
+      <span>Tax Inclusive</span>
+    </label>
+    <button type="submit" class="btn btn--dark btn--sm">Update Product Tax</button>
+  </form>
+  <div id="prodTaxMsg" style="font-size:0.84rem; margin-top:10px;"></div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const esc = (v) => window.VeloraUI ? window.VeloraUI.escapeHtml(v) : String(v || "");
+
+  async function loadTaxSettings() {
+    const res = await fetch("/api/admin/tax-settings");
+    if (!res.ok) return;
+    const { tax_settings: t } = await res.json();
+    document.getElementById("taxSellerState").value = t.seller_state || "";
+    document.getElementById("taxSellerGstin").value = t.seller_gstin || "";
+    document.getElementById("taxDefaultRate").value = t.default_gst_rate ?? 0;
+    document.getElementById("taxPricesInclusive").checked = Boolean(t.prices_tax_inclusive);
+  }
+
+  async function loadDiagnostics() {
+    const res = await fetch("/api/admin/diagnostics");
+    const box = document.getElementById("diagPanelBody");
+    if (!res.ok) {
+      box.textContent = "Unable to load diagnostics.";
+      return;
+    }
+    const d = await res.json();
+    const gst = d.gst_readiness || {};
+    box.innerHTML = `
+      <div><strong>Environment:</strong> ${esc(d.environment)} &middot; <strong>Debug:</strong> ${d.debug_enabled} &middot; <strong>Demo Checkout:</strong> ${d.demo_checkout_enabled}</div>
+      <div><strong>Database:</strong> ${esc(d.database?.dialect)} (ping ${d.database?.ping_ms} ms) &middot; <strong>Proxy Count:</strong> ${d.trust_proxy_count}</div>
+      <div><strong>Razorpay:</strong> mode=${esc(d.payment_gateway?.mode)} &middot; key_type=${esc(d.payment_gateway?.key_type)}</div>
+      <div><strong>Notifications:</strong> SMS=${esc(d.notification_providers?.sms?.provider)} &middot; Email=${esc(d.notification_providers?.email?.provider)}</div>
+      <div><strong>Workers:</strong> queued=${d.worker_health?.queued_outbox_count ?? 0} &middot; failed=${d.worker_health?.failed_outbox_count ?? 0} &middot; single_instance_only=${d.worker_health?.single_instance_only}</div>
+      <div><strong>GST Readiness:</strong> ${gst.products_with_explicit_gst_rate ?? 0}/${gst.total_products ?? 0} products priced with verified GST &middot; Seller GSTIN configured=${Boolean(gst.seller_gstin_configured)}</div>
+    `;
+  }
+
+  document.getElementById("adminTaxForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msgEl = document.getElementById("taxFormMsg");
+    const res = await fetch("/api/admin/tax-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        seller_state: document.getElementById("taxSellerState").value.trim(),
+        seller_gstin: document.getElementById("taxSellerGstin").value.trim(),
+        default_gst_rate: Number(document.getElementById("taxDefaultRate").value || 0),
+        prices_tax_inclusive: document.getElementById("taxPricesInclusive").checked,
+      }),
+    });
+    const d = await res.json();
+    msgEl.style.color = res.ok ? "var(--success)" : "var(--danger)";
+    msgEl.textContent = res.ok ? d.message : (d.error || "Failed to update tax settings.");
+    if (res.ok) loadDiagnostics();
+  });
+
+  document.getElementById("prodTaxForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pid = document.getElementById("ptProductId").value;
+    const msgEl = document.getElementById("prodTaxMsg");
+    const res = await fetch(`/api/admin/products/${pid}/tax`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hsn_code: document.getElementById("ptHsn").value.trim(),
+        gst_rate: Number(document.getElementById("ptRate").value || 0),
+        tax_inclusive: document.getElementById("ptInclusive").checked,
+      }),
+    });
+    const d = await res.json();
+    msgEl.style.color = res.ok ? "var(--success)" : "var(--danger)";
+    msgEl.textContent = res.ok ? d.message : (d.error || "Failed to update product tax.");
+    if (res.ok) loadDiagnostics();
+  });
+
+  document.getElementById("refreshDiagBtn").addEventListener("click", loadDiagnostics);
+  loadTaxSettings();
+  loadDiagnostics();
+});
+</script>
+{% endblock %}
+

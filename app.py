@@ -190,6 +190,7 @@ def create_app(config_name: str | None = None) -> Flask:
         cart_count = 0
         categories = []
         unread_notifications = 0
+        admin_unread_messages = 0
         active_currency = "INR"
         fx_info = {"rate": 0.011, "source": "live-cache", "fetched_at": ""}
         try:
@@ -199,13 +200,17 @@ def create_app(config_name: str | None = None) -> Flask:
             summary = get_cart_summary(user.id if user else None)
             cart_count = summary["item_count"]
             from models.product import Category
-            from models.extras import Notification
+            from models.extras import Notification, SupportConversation
 
             categories = Category.query.order_by(Category.id.asc()).all()
             if user:
                 unread_notifications = Notification.query.filter_by(
                     user_id=user.id, is_read=False
                 ).count()
+                if user.role == "admin":
+                    admin_unread_messages = SupportConversation.query.filter_by(
+                        unread_by_admin=True
+                    ).count()
         except Exception:
             pass
         return {
@@ -213,6 +218,7 @@ def create_app(config_name: str | None = None) -> Flask:
             "cart_count": cart_count,
             "nav_categories": categories,
             "unread_notifications": unread_notifications,
+            "admin_unread_messages": admin_unread_messages,
             "active_currency": active_currency,
             "fx_rate_usd": fx_info.get("rate", 0.011),
             "fx_source": fx_info.get("source", ""),
