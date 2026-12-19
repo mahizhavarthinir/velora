@@ -19,6 +19,8 @@ def _establish_user_session(user: User) -> None:
     session["user_id"] = user.id
     session["user_role"] = user.role
     session["user_session_version"] = int(user.session_version or 1)
+    if user.delivery_pincode and not session.get("delivery_pincode"):
+        session["delivery_pincode"] = user.delivery_pincode
     session.permanent = True
     merge_guest_cart_to_user(user.id)
 

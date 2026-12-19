@@ -24,6 +24,27 @@
     const catButtons = document.querySelectorAll("#categoryFilterList .filter-chip");
     const brandButtons = document.querySelectorAll("#brandFilterList .filter-chip");
     const ratingButtons = document.querySelectorAll("#ratingFilterList .filter-chip");
+    const discountButtons = document.querySelectorAll("#discountFilterList .filter-chip");
+    const viewGridBtn = document.getElementById("viewGridBtn");
+    const viewListBtn = document.getElementById("viewListBtn");
+    const didYouMeanEl = document.getElementById("shopDidYouMean");
+
+    function applyShopViewMode(mode) {
+      const isList = mode === "list";
+      gridEl.classList.toggle("product-grid--list", isList);
+      if (viewGridBtn && viewListBtn) {
+        viewGridBtn.className = `btn btn--sm ${!isList ? "btn--primary" : "btn--outline"}`;
+        viewListBtn.className = `btn btn--sm ${isList ? "btn--primary" : "btn--outline"}`;
+        viewGridBtn.setAttribute("aria-pressed", String(!isList));
+        viewListBtn.setAttribute("aria-pressed", String(isList));
+      }
+      try { localStorage.setItem("velora_shop_view_mode", isList ? "list" : "grid"); } catch {}
+    }
+    try {
+      applyShopViewMode(localStorage.getItem("velora_shop_view_mode") || "grid");
+    } catch {}
+    if (viewGridBtn) viewGridBtn.addEventListener("click", () => applyShopViewMode("grid"));
+    if (viewListBtn) viewListBtn.addEventListener("click", () => applyShopViewMode("list"));
 
     const params = new URLSearchParams(window.location.search);
     const initialPerPage = params.get("per_page") === "all" ? "all" : (Number(params.get("per_page")) || 25);
@@ -35,6 +56,7 @@
       min_price: params.get("min_price") || "",
       max_price: params.get("max_price") || "",
       min_rating: params.get("min_rating") || "",
+      min_discount: params.get("min_discount") || "",
       sort: params.get("sort") || "newest",
       in_stock: params.get("in_stock") === "true",
       new_arrival: params.get("new_arrival") === "true",
@@ -91,6 +113,7 @@
         query.set("price_currency", window.VeloraCurrency ? window.VeloraCurrency.getCurrency() : "INR");
       }
       if (state.min_rating) query.set("min_rating", state.min_rating);
+      if (state.min_discount) query.set("min_discount", state.min_discount);
       if (state.sort) query.set("sort", state.sort);
       if (state.in_stock) query.set("in_stock", "true");
       if (state.new_arrival) query.set("new_arrival", "true");
@@ -113,6 +136,15 @@
         const perPage = data.per_page ?? pg.per_page ?? 25;
 
         countEl.textContent = `${total} product${total === 1 ? "" : "s"} found`;
+
+        if (didYouMeanEl) {
+          if (data.did_you_mean) {
+            didYouMeanEl.innerHTML = `Showing closest matches for "<strong>${window.VeloraUI.escapeHtml(data.did_you_mean)}</strong>".`;
+            didYouMeanEl.style.display = "block";
+          } else {
+            didYouMeanEl.style.display = "none";
+          }
+        }
 
         if (products.length === 0 && !appendMode) {
           emptyEl.style.display = "block";
@@ -220,6 +252,7 @@
       state.min_price = "";
       state.max_price = "";
       state.min_rating = "";
+      state.min_discount = "";
       state.sort = "newest";
       state.in_stock = false;
       state.new_arrival = false;
@@ -238,8 +271,20 @@
       catButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.category === ""));
       brandButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.brand === ""));
       ratingButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.rating === ""));
+      discountButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.discount === ""));
       loadProducts();
     }
+
+    discountButtons.forEach((btn) => {
+      btn.classList.toggle("is-active", (btn.dataset.discount || "") === state.min_discount);
+      btn.addEventListener("click", () => {
+        discountButtons.forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        state.min_discount = btn.dataset.discount || "";
+        state.page = 1;
+        loadProducts();
+      });
+    });
 
     ratingButtons.forEach((btn) => {
       btn.classList.toggle("is-active", (btn.dataset.rating || "") === state.min_rating);

@@ -14,6 +14,7 @@ class User(db.Model):
     mobile_number = db.Column(db.String(20), unique=True, nullable=True, index=True)
     is_mobile_verified = db.Column(db.Boolean, nullable=False, default=False)
     sms_opt_in = db.Column(db.Boolean, nullable=False, default=False)
+    delivery_pincode = db.Column(db.String(10), nullable=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     session_version = db.Column(db.Integer, nullable=False, default=1)
     loyalty_points = db.Column(db.Integer, nullable=False, default=100)
@@ -70,6 +71,7 @@ class User(db.Model):
             "mobile_number": self.mobile_number or self.phone or "",
             "is_mobile_verified": bool(self.is_mobile_verified),
             "sms_opt_in": bool(self.sms_opt_in),
+            "delivery_pincode": self.delivery_pincode or "",
             "is_active": bool(self.is_active),
             "session_version": int(self.session_version or 1),
             "loyalty_points": int(self.loyalty_points or 0),

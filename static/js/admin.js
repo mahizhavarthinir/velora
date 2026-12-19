@@ -445,6 +445,52 @@
     catFilter.addEventListener("change", loadProducts);
     if (reviewFilter) reviewFilter.addEventListener("change", loadProducts);
 
+    // Phase 10C: CSV Import & Catalog Completeness Audit
+    const csvModal = document.getElementById("csvImportModal");
+    const auditModal = document.getElementById("catalogAuditModal");
+    document.getElementById("openCsvImportBtn")?.addEventListener("click", () => csvModal?.classList.add("is-open"));
+    document.getElementById("closeCsvImportBtn")?.addEventListener("click", () => csvModal?.classList.remove("is-open"));
+    document.getElementById("closeCatalogAuditBtn")?.addEventListener("click", () => auditModal?.classList.remove("is-open"));
+
+    document.getElementById("csvImportForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInput = document.getElementById("csvImportFile");
+      const outEl = document.getElementById("csvImportResult");
+      if (!fileInput?.files?.length) return;
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      const res = await fetch("/api/admin/products/import", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        if (outEl) outEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error || "Import failed.")}</span>`;
+        return;
+      }
+      if (outEl) {
+        outEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(data.message)}</span>`;
+      }
+      await loadCategories();
+      await loadProducts();
+    });
+
+    document.getElementById("openCatalogAuditBtn")?.addEventListener("click", async () => {
+      const bodyEl = document.getElementById("catalogAuditBody");
+      auditModal?.classList.add("is-open");
+      if (bodyEl) bodyEl.textContent = "Inspecting database catalog records...";
+      const res = await fetch("/api/admin/products/audit");
+      const data = await res.json();
+      if (!res.ok || !bodyEl) return;
+      bodyEl.innerHTML = `
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:14px;">
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.total_products}</strong><div style="font-size:0.78rem; color:var(--muted);">Total Products</div></div>
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.missing_specifications_count}</strong><div style="font-size:0.78rem; color:var(--muted);">Missing Specs</div></div>
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.missing_mrp_count}</strong><div style="font-size:0.78rem; color:var(--muted);">Missing MRP</div></div>
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.missing_gtin_count}</strong><div style="font-size:0.78rem; color:var(--muted);">Missing GTIN</div></div>
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.flagged_images_count}</strong><div style="font-size:0.78rem; color:var(--muted);">Flagged Photos</div></div>
+          <div style="padding:10px; background:var(--surface-subtle); border-radius:8px;"><strong>${data.unverified_count}</strong><div style="font-size:0.78rem; color:var(--muted);">Unverified Source</div></div>
+        </div>
+      `;
+    });
+
     await loadCategories();
     await loadProducts();
   }

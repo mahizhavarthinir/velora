@@ -231,6 +231,142 @@
   </div>
 </section>
 
+{% if grocery_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Daily Essentials</span>
+        <h2 class="section__title">Grocery &amp; Pantry</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Grocery') }}" class="link-arrow">Shop Grocery &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in grocery_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if beauty_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Skincare, Makeup &amp; Grooming</span>
+        <h2 class="section__title">Beauty &amp; Personal Care</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Beauty & Personal Care') }}" class="link-arrow">Explore Beauty &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in beauty_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if electronics_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Devices &amp; Audio</span>
+        <h2 class="section__title">Electronics Showcase</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Electronics') }}" class="link-arrow">Shop Electronics &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in electronics_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if fashion_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Apparel &amp; Wardrobe</span>
+        <h2 class="section__title">Fashion Picks</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Fashion') }}" class="link-arrow">Shop Fashion &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in fashion_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if household_products %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Living, Kitchen &amp; Appliances</span>
+        <h2 class="section__title">Household Essentials</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Home & Kitchen') }}" class="link-arrow">Shop Home &amp; Living &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in household_products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if active_coupons %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="card-panel" style="background:var(--peach-soft); border-color:var(--peach);">
+      <div class="section__header" style="margin-bottom:14px;">
+        <div>
+          <span class="section__eyebrow">Active Checkout Offers</span>
+          <h2 class="section__title" style="font-size:1.35rem;">Available Coupon Codes</h2>
+        </div>
+        <a href="{{ url_for('cart.cart_page') }}" class="link-arrow">Apply in Cart &rarr;</a>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
+        {% for cp in active_coupons %}
+        <div style="background:#fff; border:1px dashed var(--coral); border-radius:10px; padding:12px 14px;">
+          <div style="font-weight:800; color:var(--coral); font-family:Manrope,sans-serif;">{{ cp.code }}</div>
+          <div style="font-size:0.84rem; color:var(--charcoal); margin-top:4px;">{{ cp.description }}</div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="section section--tight">
+  <div class="container">
+    <div class="card-panel" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px; background:var(--surface);">
+      <div style="max-width:480px;">
+        <span class="section__eyebrow">Stay Updated</span>
+        <h2 style="font-size:1.35rem; font-weight:800; margin-bottom:6px;">Join the VELORA Newsletter</h2>
+        <p style="margin:0; font-size:0.9rem; color:var(--muted);">Get seasonal offers, new arrival alerts, and exclusive coupon drops.</p>
+      </div>
+      <form id="newsletterForm" style="display:flex; gap:10px; flex-wrap:wrap; flex:1; max-width:420px;" novalidate>
+        <input type="email" id="newsletterEmail" class="input" placeholder="Enter your email address" required style="flex:1; min-width:200px;">
+        <button type="submit" id="newsletterSubmitBtn" class="btn btn--primary">Subscribe</button>
+        <div id="newsletterStatus" style="width:100%; font-size:0.82rem;"></div>
+      </form>
+    </div>
+  </div>
+</section>
+
 <section class="section">
   <div class="container">
     <div class="benefits-grid">

@@ -436,23 +436,32 @@
     function renderRecentSearches() {
       if (!autoBox) return;
       const recents = getRecentSearches();
-      if (!recents.length) {
-        autoBox.classList.remove("is-open");
-        autoBox.innerHTML = "";
-        return;
+      const popular = ["Smartwatch", "Skincare", "Headphones", "Grocery", "Laptop", "Fragrances"];
+      let html = "";
+      if (recents.length) {
+        html += `<div class="autocomplete-section-label">Recent Searches</div>` +
+          recents
+            .map(
+              (term) => `
+            <a href="/shop?search=${encodeURIComponent(term)}" class="autocomplete-item">
+              <span class="pill pill--new">Recent</span>
+              <strong>${escapeHtml(term)}</strong>
+            </a>`
+            )
+            .join("");
       }
-      autoBox.innerHTML =
-        `<div class="autocomplete-section-label">Recent Searches</div>` +
-        recents
+      html += `<div class="autocomplete-section-label">Popular Searches</div>` +
+        popular
+          .slice(0, 4)
           .map(
             (term) => `
           <a href="/shop?search=${encodeURIComponent(term)}" class="autocomplete-item">
-            <span class="pill pill--new">Recent</span>
+            <span class="pill pill--flash">Trending</span>
             <strong>${escapeHtml(term)}</strong>
-          </a>
-        `
+          </a>`
           )
           .join("");
+      autoBox.innerHTML = html;
       autoBox.classList.add("is-open");
     }
 
@@ -589,6 +598,13 @@
           pinErr.textContent = "";
         }
         const raw = pinInput ? pinInput.value.trim() : "";
+        if (raw && !/^[1-9]\d{5}$/.test(raw)) {
+          if (pinErr) {
+            pinErr.textContent = "Enter a valid 6-digit Indian PIN (starts with 1-9, e.g. 560001).";
+            pinErr.style.display = "block";
+          }
+          return;
+        }
         try {
           const res = await fetch("/api/location/pincode", {
             method: "POST",
@@ -637,6 +653,37 @@
         updateTimer();
         setInterval(updateTimer, 1000);
       }
+    }
+
+    // Phase 10C: Newsletter Subscription
+    const nlForm = document.getElementById("newsletterForm");
+    if (nlForm) {
+      nlForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const emailInput = document.getElementById("newsletterEmail");
+        const statusEl = document.getElementById("newsletterStatus");
+        const btn = document.getElementById("newsletterSubmitBtn");
+        if (statusEl) statusEl.textContent = "";
+        const email = emailInput ? emailInput.value.trim() : "";
+        if (!email) return;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch("/api/newsletter/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, source: "homepage" }),
+          });
+          const data = await res.json();
+          if (statusEl) {
+            statusEl.innerHTML = `<span style="color:${res.ok ? "var(--success)" : "var(--danger)"}; font-weight:600;">${escapeHtml(data.message || data.error || "")}</span>`;
+          }
+          if (res.ok && emailInput) emailInput.value = "";
+        } catch {
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--danger);">Unable to subscribe right now.</span>`;
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
     }
 
     // Mobile navigation toggle

@@ -24,6 +24,7 @@ def _apply_incremental_migrations() -> None:
             ("mobile_number", "VARCHAR(20) NULL"),
             ("is_mobile_verified", bool_default_false),
             ("sms_opt_in", bool_default_false),
+            ("delivery_pincode", "VARCHAR(10) NULL"),
             ("is_active", bool_default_true),
             ("session_version", "INT NOT NULL DEFAULT 1"),
             ("loyalty_points", "INT NOT NULL DEFAULT 100"),

@@ -1,10 +1,14 @@
+import csv
+import difflib
+import io
 import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from flask import Blueprint, abort, current_app, jsonify, render_template, request, session
 from sqlalchemy import or_
 from database import db
-from models.extras import RecentlyViewed, Review, WishlistItem
+from models.extras import Coupon, RecentlyViewed, Review, WishlistItem
+from models.operations import Banner, StockMovement, Supplier
 from models.product import Brand, Category, Product, ProductImage, ProductVariant
 from services.auth_service import admin_required, get_current_user, login_required
 from services.catalog_seed import CATEGORY_ALIASES
@@ -142,6 +146,14 @@ def home_page():
     recommended_products = _get_personalized_recommendations(limit=4)
     featured_brands = Brand.query.order_by(Brand.is_featured.desc(), Brand.id.asc()).limit(12).all()
 
+    grocery_products = Product.query.filter_by(category="Grocery").filter(Product.stock > 0).order_by(Product.id.desc()).limit(4).all()
+    beauty_products = Product.query.filter_by(category="Beauty & Personal Care").filter(Product.stock > 0).order_by(Product.id.desc()).limit(4).all()
+    electronics_products = Product.query.filter_by(category="Electronics").filter(Product.stock > 0).order_by(Product.id.desc()).limit(4).all()
+    fashion_products = Product.query.filter(Product.category.in_(["Fashion", "Men's Fashion", "Women's Fashion"])).filter(Product.stock > 0).order_by(Product.id.desc()).limit(4).all()
+    household_products = Product.query.filter(Product.category.in_(["Home & Kitchen", "Home Improvement", "Kitchen Appliances"])).filter(Product.stock > 0).order_by(Product.id.desc()).limit(4).all()
+    hero_banners = Banner.query.filter_by(is_active=True, placement="hero").order_by(Banner.sort_order.asc()).limit(4).all()
+    active_coupons = Coupon.query.filter_by(is_active=True).order_by(Coupon.id.asc()).limit(3).all()
+
     return render_template(
         "index.html",
         categories=categories,
@@ -153,6 +165,13 @@ def home_page():
         flash_sales=flash_sales,
         recently_viewed=recently_viewed,
         recommended_products=recommended_products,
+        grocery_products=grocery_products,
+        beauty_products=beauty_products,
+        electronics_products=electronics_products,
+        fashion_products=fashion_products,
+        household_products=household_products,
+        hero_banners=hero_banners,
+        active_coupons=active_coupons,
     )
 
 
@@ -257,16 +276,27 @@ def api_list_categories():
 
 @products_bp.route("/api/products/autocomplete", methods=["GET"])
 def api_autocomplete_products():
+    popular_searches = ["Smartwatch", "Skincare", "Headphones", "Grocery", "Laptop", "Fragrances"]
     q = (request.args.get("q") or "").strip()
     if not q:
         popular_cats = [c.name for c in Category.query.order_by(Category.id.asc()).limit(6).all()]
-        return jsonify({"suggestions": [], "categories": [], "brands": [], "popular_categories": popular_cats}), 200
+        return jsonify(
+            {
+                "suggestions": [],
+                "categories": [],
+                "brands": [],
+                "popular_categories": popular_cats,
+                "popular_searches": popular_searches,
+            }
+        ), 200
     pattern = f"%{q}%"
     matches = (
         Product.query.filter(
             or_(
                 Product.name.ilike(pattern),
                 Product.brand.ilike(pattern),
+                Product.sku.ilike(pattern),
+                Product.gtin_barcode.ilike(pattern),
                 Product.category.ilike(pattern),
                 Product.subcategory.ilike(pattern),
                 Product.specifications.ilike(pattern),
@@ -276,6 +306,27 @@ def api_autocomplete_products():
         .limit(6)
         .all()
     )
+    did_you_mean = ""
+    if not matches and len(q) >= 3:
+        all_names = [r[0] for r in db.session.query(Product.name).limit(1500).all() if r[0]]
+        close = difflib.get_close_matches(q, all_names, n=3, cutoff=0.45)
+        if not close:
+            # Token-level fuzzy match against words inside product names
+            token_map = {}
+            for nm in all_names:
+                for tok in nm.split():
+                    tl = tok.lower().strip(",.-()")
+                    if len(tl) >= 4 and tl not in token_map:
+                        token_map[tl] = nm
+            tok_close = difflib.get_close_matches(q.lower(), list(token_map.keys()), n=3, cutoff=0.65)
+            close = [token_map[t] for t in tok_close]
+            if tok_close:
+                did_you_mean = tok_close[0]
+        elif close:
+            did_you_mean = close[0]
+        if close:
+            matches = Product.query.filter(Product.name.in_(close)).limit(6).all()
+
     cat_matches = (
         Category.query.filter(Category.name.ilike(pattern)).limit(3).all()
     )
@@ -293,6 +344,7 @@ def api_autocomplete_products():
                     "id": p.id,
                     "name": p.name,
                     "brand": p.brand or "VELORA",
+                    "sku": p.sku or f"VLR-{p.id:05d}",
                     "category": p.category,
                     "price": p.effective_price,
                     "image": p.image,
@@ -301,6 +353,8 @@ def api_autocomplete_products():
             ],
             "categories": [c.name for c in cat_matches],
             "brands": [r[0] for r in brand_rows if r[0]],
+            "popular_searches": popular_searches,
+            "did_you_mean": did_you_mean,
         }
     ), 200
 
@@ -316,6 +370,8 @@ def api_list_products():
             or_(
                 Product.name.ilike(pattern),
                 Product.brand.ilike(pattern),
+                Product.sku.ilike(pattern),
+                Product.gtin_barcode.ilike(pattern),
                 Product.description.ilike(pattern),
                 Product.specifications.ilike(pattern),
                 Product.category.ilike(pattern),
@@ -402,6 +458,29 @@ def api_list_products():
         except (InvalidOperation, ValueError):
             return jsonify({"error": "Invalid min_rating filter."}), 400
 
+    min_discount = request.args.get("min_discount")
+    if min_discount not in (None, ""):
+        try:
+            disc_pct = int(min_discount)
+            if disc_pct > 0:
+                ratio = Decimal(str(1.0 - (disc_pct / 100.0)))
+                query = query.filter(
+                    or_(
+                        db.and_(
+                            Product.original_price.isnot(None),
+                            Product.original_price > Product.price,
+                            Product.price <= Product.original_price * ratio,
+                        ),
+                        db.and_(
+                            Product.is_flash_sale.is_(True),
+                            Product.flash_sale_price.isnot(None),
+                            Product.flash_sale_price <= Product.price * ratio,
+                        ),
+                    )
+                )
+        except (ValueError, InvalidOperation):
+            return jsonify({"error": "Invalid min_discount filter."}), 400
+
     sort = (request.args.get("sort") or "newest").strip()
     if sort == "price_asc":
         query = query.order_by(Product.price.asc(), Product.id.asc())
@@ -430,6 +509,25 @@ def api_list_products():
 
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
 
+    did_you_mean = ""
+    if pagination.total == 0 and search and len(search) >= 3:
+        candidates = db.session.query(Product.id, Product.name, Product.brand, Product.category).limit(1500).all()
+        token_ids: dict[str, list[int]] = {}
+        for cid, cname, cbrand, ccat in candidates:
+            for txt in (cname or "", cbrand or "", ccat or ""):
+                for tok in txt.split():
+                    tl = tok.lower().strip(",.-()")
+                    if len(tl) >= 4:
+                        token_ids.setdefault(tl, []).append(cid)
+        tok_close = difflib.get_close_matches(search.lower(), list(token_ids.keys()), n=2, cutoff=0.68)
+        if tok_close:
+            did_you_mean = tok_close[0]
+            matched_ids = list(dict.fromkeys(pid for t in tok_close for pid in token_ids.get(t, [])))
+            if matched_ids:
+                pagination = Product.query.filter(Product.id.in_(matched_ids)).paginate(
+                    page=page, per_page=per_page, error_out=False
+                )
+
     all_cats = Category.query.order_by(Category.name.asc()).all()
     cat_counts = {
         cat_name: count
@@ -454,6 +552,7 @@ def api_list_products():
             "total_pages": pagination.pages,
             "current_page": pagination.page,
             "per_page": pagination.per_page,
+            "did_you_mean": did_you_mean,
             "available_filters": {
                 "categories": [
                     {"name": c.name, "slug": c.slug, "count": cat_counts.get(c.name, 0)}
@@ -857,3 +956,186 @@ def api_delete_product(product_id: int):
         actor_user=get_current_user(),
     )
     return jsonify({"message": "Product deleted successfully."}), 200
+
+
+@products_bp.route("/api/admin/products/audit", methods=["GET"])
+@admin_required
+def api_admin_products_audit():
+    """Audit catalog records for incomplete real-world fields without mutating any records."""
+    all_prods = Product.query.order_by(Product.id.asc()).all()
+    missing_specs = []
+    missing_mrp = 0
+    missing_gtin = 0
+    missing_origin = 0
+    flagged_images = 0
+    unverified_count = 0
+
+    for p in all_prods:
+        has_specs = bool((p.specifications or "").strip())
+        if not has_specs:
+            missing_specs.append({"id": p.id, "name": p.name, "category": p.category, "data_source": p.data_source or ""})
+        if p.mrp is None:
+            missing_mrp += 1
+        if not (p.gtin_barcode or "").strip():
+            missing_gtin += 1
+        if not (p.country_of_origin or "").strip():
+            missing_origin += 1
+        if p.image_needs_review:
+            flagged_images += 1
+        if (p.verification_status or "unverified") != "verified":
+            unverified_count += 1
+
+    return jsonify(
+        {
+            "total_products": len(all_prods),
+            "missing_specifications_count": len(missing_specs),
+            "missing_mrp_count": missing_mrp,
+            "missing_gtin_count": missing_gtin,
+            "missing_origin_count": missing_origin,
+            "flagged_images_count": flagged_images,
+            "unverified_count": unverified_count,
+            "sample_missing_specifications": missing_specs[:20],
+        }
+    ), 200
+
+
+@products_bp.route("/api/admin/products/import", methods=["POST"])
+@admin_required
+def api_admin_import_products_csv():
+    """Bulk-import validated products from CSV with SKU/GTIN/name duplicate detection."""
+    csv_text = ""
+    if "file" in request.files and request.files["file"]:
+        raw = request.files["file"].read()
+        csv_text = raw.decode("utf-8-sig", errors="replace")
+    elif request.is_json:
+        csv_text = str((request.get_json(silent=True) or {}).get("csv_text") or "")
+
+    if not csv_text.strip():
+        return jsonify({"error": "CSV file or csv_text content is required."}), 400
+
+    reader = csv.DictReader(io.StringIO(csv_text))
+    if not reader.fieldnames:
+        return jsonify({"error": "CSV header row is missing."}), 400
+
+    headers_lower = {h.strip().lower() for h in reader.fieldnames if h}
+    for req_col in ("name", "category", "price"):
+        if req_col not in headers_lower:
+            return jsonify({"error": f"CSV missing required column: '{req_col}'."}), 400
+
+    existing_skus = {s[0].lower() for s in db.session.query(Product.sku).filter(Product.sku.isnot(None)).all() if s[0]}
+    existing_gtins = {g[0].lower() for g in db.session.query(Product.gtin_barcode).filter(Product.gtin_barcode.isnot(None)).all() if g[0]}
+    existing_pairs = {(n.lower(), c.lower()) for n, c in db.session.query(Product.name, Product.category).all()}
+
+    created = 0
+    skipped_duplicates = []
+    errors = []
+    actor = get_current_user()
+
+    for idx, raw_row in enumerate(reader, start=2):
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw_row.items() if k}
+        name = row.get("name", "")
+        category = row.get("category", "")
+        brand = row.get("brand", "") or "VELORA"
+        sku = row.get("sku", "") or None
+        gtin = row.get("gtin_barcode", "") or row.get("gtin", "") or None
+        desc = row.get("description", "") or f"{name} supplied under {category}."
+        if len(name) < 2 or not category:
+            errors.append({"row": idx, "error": "Name (>=2 chars) and category are required."})
+            continue
+        if len(desc) < 10:
+            desc = f"{desc} — Verified catalog entry."
+
+        try:
+            price = _parse_decimal(row.get("price"), "Price")
+            mrp = _parse_decimal(row.get("mrp"), "MRP", allow_none=True)
+            stock = _parse_int(row.get("stock"), "Stock", default=0)
+        except ValueError as err:
+            errors.append({"row": idx, "error": str(err)})
+            continue
+
+        is_dup = (
+            (sku and sku.lower() in existing_skus)
+            or (gtin and gtin.lower() in existing_gtins)
+            or ((name.lower(), category.lower()) in existing_pairs)
+        )
+        if is_dup:
+            skipped_duplicates.append({"row": idx, "name": name, "sku": sku or ""})
+            continue
+
+        cat_obj = Category.query.filter(db.func.lower(Category.name) == category.lower()).first()
+        if not cat_obj:
+            c_slug = "-".join("".join(ch if ch.isalnum() else " " for ch in category.lower()).split()) or f"cat-{idx}"
+            cat_obj = Category(name=category, slug=c_slug, image="/static/images/prod-headphones.jpg")
+            db.session.add(cat_obj)
+            db.session.flush()
+        else:
+            category = cat_obj.name
+
+        brand_obj = Brand.query.filter(db.func.lower(Brand.name) == brand.lower()).first()
+        if not brand_obj:
+            b_slug = "-".join("".join(ch if ch.isalnum() else " " for ch in brand.lower()).split()) or f"brand-{idx}"
+            if Brand.query.filter_by(slug=b_slug).first():
+                b_slug = f"{b_slug}-{Brand.query.count() + 1}"
+            brand_obj = Brand(name=brand, slug=b_slug, manufacturer=row.get("manufacturer") or brand)
+            db.session.add(brand_obj)
+            db.session.flush()
+
+        image_url = row.get("image", "") or "/static/images/prod-headphones.jpg"
+        prod = Product(
+            name=name[:180],
+            brand=brand_obj.name,
+            brand_id=brand_obj.id,
+            manufacturer=(row.get("manufacturer") or brand_obj.name)[:140],
+            sku=sku[:60] if sku else None,
+            gtin_barcode=gtin[:64] if gtin else None,
+            country_of_origin=(row.get("country_of_origin") or "")[:80] or None,
+            verification_status="supplier_csv" if row.get("supplier_id") else "unverified",
+            description=desc,
+            specifications=row.get("specifications") or None,
+            data_source="Admin CSV Import",
+            price=price,
+            mrp=mrp if (mrp and mrp >= price) else None,
+            original_price=mrp if (mrp and mrp > price) else None,
+            image=image_url[:500],
+            category=category,
+            subcategory=row.get("subcategory") or category,
+            stock=stock,
+            is_new_arrival=True,
+        )
+        db.session.add(prod)
+        db.session.flush()
+        db.session.add(ProductImage(product_id=prod.id, image_url=prod.image, alt_text=prod.name[:160], sort_order=0, is_primary=True))
+        if stock > 0:
+            db.session.add(
+                StockMovement(
+                    product_id=prod.id,
+                    change_amount=stock,
+                    balance_after=stock,
+                    movement_type="csv_import",
+                    reference_type="csv_batch",
+                    notes=f"Imported via Admin CSV row {idx}",
+                    created_by_user_id=actor.id if actor else None,
+                )
+            )
+        if sku:
+            existing_skus.add(sku.lower())
+        if gtin:
+            existing_gtins.add(gtin.lower())
+        existing_pairs.add((name.lower(), category.lower()))
+        created += 1
+
+    db.session.commit()
+    record_audit_log(
+        action="csv_product_import",
+        target_type="product_catalog",
+        details=f"created={created}, skipped={len(skipped_duplicates)}, errors={len(errors)}",
+        actor_user=actor,
+    )
+    return jsonify(
+        {
+            "message": f"CSV import finished: {created} created, {len(skipped_duplicates)} skipped duplicates.",
+            "created": created,
+            "skipped_duplicates": skipped_duplicates,
+            "errors": errors,
+        }
+    ), 201 if created > 0 else 200

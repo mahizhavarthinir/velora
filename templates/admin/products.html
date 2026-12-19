@@ -13,7 +13,9 @@
       <input type="checkbox" id="adminImageReviewFilter"> Photo Review Needed Only
     </label>
   </div>
-  <div style="display:flex; gap:10px;">
+  <div style="display:flex; gap:10px; flex-wrap:wrap;">
+    <button type="button" class="btn btn--outline" id="openCatalogAuditBtn">Catalog Audit</button>
+    <button type="button" class="btn btn--outline" id="openCsvImportBtn">Import CSV</button>
     <button type="button" class="btn btn--outline" id="openCategoriesModalBtn">Manage Categories</button>
     <button type="button" class="btn btn--primary" id="openAddProductBtn">+ Add Product</button>
   </div>
@@ -157,6 +159,33 @@
     </form>
 
     <div id="categoriesManageList" style="display:flex; flex-direction:column; gap:8px;"></div>
+  </div>
+</div>
+
+<!-- CSV Import Modal -->
+<div class="modal-backdrop" id="csvImportModal" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:560px;">
+    <div class="modal-header">
+      <h3 style="font-size:1.2rem;">Import Products via CSV</h3>
+      <button type="button" class="icon-btn" id="closeCsvImportBtn">&times;</button>
+    </div>
+    <p style="font-size:0.84rem; color:var(--muted); margin-top:0;">Required columns: <code>name,category,price</code>. Optional: <code>stock,description,brand,manufacturer,sku,gtin_barcode,mrp,country_of_origin,image</code>. Duplicate SKUs/GTINs are automatically skipped.</p>
+    <form id="csvImportForm" style="display:grid; gap:12px;">
+      <input type="file" id="csvImportFile" accept=".csv,text/csv" class="input" required>
+      <div id="csvImportResult" style="font-size:0.84rem;"></div>
+      <button type="submit" class="btn btn--primary">Upload &amp; Import CSV</button>
+    </form>
+  </div>
+</div>
+
+<!-- Catalog Completeness Audit Modal -->
+<div class="modal-backdrop" id="catalogAuditModal" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:620px;">
+    <div class="modal-header">
+      <h3 style="font-size:1.2rem;">Catalog Completeness Audit</h3>
+      <button type="button" class="icon-btn" id="closeCatalogAuditBtn">&times;</button>
+    </div>
+    <div id="catalogAuditBody" style="font-size:0.88rem;">Running audit...</div>
   </div>
 </div>
 {% endblock %}

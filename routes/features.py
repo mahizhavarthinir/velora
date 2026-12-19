@@ -13,6 +13,7 @@ from models.extras import (
     SupportTicket,
     WishlistItem,
 )
+from models.operations import DeliveryZone, NewsletterSubscriber
 from models.product import Product
 from services.auth_service import get_current_user, login_required
 from services.currency_service import (
@@ -50,26 +51,84 @@ def api_currency():
     ), 200
 
 
+INDIAN_PIN_REGEX = re.compile(r"^[1-9]\d{5}$")
+
+
 @features_bp.route("/api/location/pincode", methods=["GET", "POST"])
 def api_location_pincode():
-    """Get or set the customer's delivery PIN code in session (validation only; delivery promises in Phase 10D)."""
+    """Validate Indian 6-digit PIN code (100000-999999) and persist to session & authenticated user."""
+    user = get_current_user()
     if request.method == "GET":
-        return jsonify({"pincode": session.get("delivery_pincode", "")}), 200
+        saved_pin = session.get("delivery_pincode") or (user.delivery_pincode if user and user.delivery_pincode else "")
+        zone = (
+            DeliveryZone.query.filter_by(pincode=saved_pin, is_active=True).first()
+            if saved_pin
+            else None
+        )
+        return jsonify(
+            {
+                "pincode": saved_pin,
+                "zone_configured": zone is not None,
+                "zone": zone.to_dict() if zone else None,
+            }
+        ), 200
 
     data = request.get_json(silent=True) or {}
     raw_pin = (data.get("pincode") or "").strip()
     if not raw_pin:
         session.pop("delivery_pincode", None)
         session.modified = True
-        return jsonify({"pincode": "", "message": "Delivery PIN cleared."}), 200
+        if user:
+            user.delivery_pincode = None
+            db.session.commit()
+        return jsonify({"pincode": "", "zone_configured": False, "zone": None, "message": "Delivery PIN cleared."}), 200
 
-    if not re.match(r"^[A-Za-z0-9\- ]{4,10}$", raw_pin) or not any(ch.isdigit() for ch in raw_pin):
-        return jsonify({"error": "Please enter a valid 5 or 6 digit PIN code (e.g. 560001)."}), 400
+    if not INDIAN_PIN_REGEX.match(raw_pin):
+        return jsonify(
+            {
+                "error": "Please enter a valid 6-digit Indian PIN code (first digit 1-9, digits only, e.g. 560001)."
+            }
+        ), 400
 
-    clean_pin = " ".join(raw_pin.split())[:10]
-    session["delivery_pincode"] = clean_pin
+    session["delivery_pincode"] = raw_pin
     session.modified = True
-    return jsonify({"pincode": clean_pin, "message": f"Delivery PIN updated to {clean_pin}."}), 200
+    if user:
+        user.delivery_pincode = raw_pin
+        db.session.commit()
+
+    zone = DeliveryZone.query.filter_by(pincode=raw_pin, is_active=True).first()
+    return jsonify(
+        {
+            "pincode": raw_pin,
+            "zone_configured": zone is not None,
+            "zone": zone.to_dict() if zone else None,
+            "message": f"Delivery PIN updated to {raw_pin}.",
+        }
+    ), 200
+
+
+@features_bp.route("/api/newsletter/subscribe", methods=["POST"])
+def api_newsletter_subscribe():
+    """Persist email newsletter subscription cleanly in MySQL without duplicates."""
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    source = (data.get("source") or "homepage").strip()[:60]
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        return jsonify({"error": "Please enter a valid email address."}), 400
+
+    existing = NewsletterSubscriber.query.filter_by(email=email).first()
+    if existing:
+        if existing.is_active:
+            return jsonify({"message": "You are already subscribed to VELORA updates.", "subscriber": existing.to_dict()}), 200
+        existing.is_active = True
+        existing.unsubscribed_at = None
+        db.session.commit()
+        return jsonify({"message": "Welcome back! Your newsletter subscription is active.", "subscriber": existing.to_dict()}), 200
+
+    sub = NewsletterSubscriber(email=email, source=source, is_active=True)
+    db.session.add(sub)
+    db.session.commit()
+    return jsonify({"message": "Subscribed successfully! Thank you for joining VELORA.", "subscriber": sub.to_dict()}), 201
 
 
 @features_bp.route("/account")
@@ -227,11 +286,11 @@ def api_compare_products():
 @features_bp.route("/api/delivery/check", methods=["GET"])
 def api_check_delivery():
     pin = (request.args.get("pincode") or "").strip()
-    if not re.match(r"^[A-Za-z0-9\- ]{4,10}$", pin) or not any(ch.isdigit() for ch in pin):
+    if not INDIAN_PIN_REGEX.match(pin):
         return jsonify(
             {
                 "serviceable": False,
-                "error": "Please enter a valid 5 or 6 digit PIN / Postal code.",
+                "error": "Please enter a valid 6-digit Indian PIN code (first digit 1-9, digits only).",
             }
         ), 400
 

@@ -189,9 +189,9 @@
             </button>
             <div class="pin-popover" id="headerPinPopover" role="dialog" aria-label="Choose delivery PIN code">
               <form id="headerPinForm" style="display:grid; gap:8px;" novalidate>
-                <label class="form-label" for="headerPinInput" style="margin:0; font-size:0.8rem;">Enter your 6-digit PIN code</label>
+                <label class="form-label" for="headerPinInput" style="margin:0; font-size:0.8rem;">Enter 6-digit Indian PIN code</label>
                 <div style="display:flex; gap:6px;">
-                  <input type="text" id="headerPinInput" class="input" maxlength="10" value="{{ delivery_pincode }}" placeholder="e.g. 560001" style="padding:7px 10px; font-size:0.86rem;">
+                  <input type="text" id="headerPinInput" class="input" maxlength="6" pattern="[1-9][0-9]{5}" inputmode="numeric" value="{{ delivery_pincode }}" placeholder="e.g. 560001" style="padding:7px 10px; font-size:0.86rem;">
                   <button type="submit" class="btn btn--primary btn--sm">Save</button>
                 </div>
                 <div id="headerPinError" style="font-size:0.78rem; color:var(--danger); display:none;"></div>

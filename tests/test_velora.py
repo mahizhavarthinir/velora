@@ -1612,3 +1612,87 @@ def test_30_phase10b_models_constraints_migrations_session_version_and_header_pi
     css_text = client.get("/static/css/style.css").get_data(as_text=True)
     assert ".product-grid--list" in css_text
     assert ".pin-pill" in css_text
+
+
+def test_31_phase10c_indian_pincode_persistence_search_filters_newsletter_and_csv_import(
+    app, client, customer_client, admin_client
+):
+    from models import NewsletterSubscriber, StockMovement
+
+    # 1. Strict Indian 6-digit PIN validation (first digit 1-9, exact 6 digits) & user persistence
+    for bad in ("012345", "56000", "5600001", "56A001", "10013"):
+        r = customer_client.post("/api/location/pincode", json={"pincode": bad})
+        assert r.status_code == 400
+
+    ok_pin = customer_client.post("/api/location/pincode", json={"pincode": "400001"})
+    assert ok_pin.status_code == 200
+    assert ok_pin.get_json()["pincode"] == "400001"
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        assert cust.delivery_pincode == "400001"
+
+    # Login restores persisted user delivery PIN automatically
+    fresh = client.post("/api/login", json={"email": "customer@velora.com", "password": "Customer@2026"})
+    assert fresh.status_code == 200
+    assert client.get("/api/location/pincode").get_json()["pincode"] == "400001"
+
+    # 2. Homepage showcases & Newsletter subscription persistence
+    home_html = client.get("/").get_data(as_text=True)
+    assert "newsletterForm" in home_html
+    assert "Available Coupon Codes" in home_html
+
+    sub_bad = client.post("/api/newsletter/subscribe", json={"email": "not-an-email"})
+    assert sub_bad.status_code == 400
+    sub_ok = client.post("/api/newsletter/subscribe", json={"email": "shopper@velora.com"})
+    assert sub_ok.status_code == 201
+    sub_dup = client.post("/api/newsletter/subscribe", json={"email": "shopper@velora.com"})
+    assert sub_dup.status_code == 200
+    with app.app_context():
+        assert NewsletterSubscriber.query.filter_by(email="shopper@velora.com").count() == 1
+
+    # 3. SKU search, typo-tolerant fuzzy search, discount filter & grid/list Shop UI
+    with app.app_context():
+        p = Product.query.first()
+        p.sku = "VLR-UNIQUE-777"
+        p.original_price = float(p.price) * 2
+        db.session.commit()
+
+    sku_res = client.get("/api/products?search=VLR-UNIQUE-777").get_json()
+    assert sku_res["total_products"] == 1
+    assert sku_res["products"][0]["sku"] == "VLR-UNIQUE-777"
+
+    disc_res = client.get("/api/products?min_discount=40").get_json()
+    assert disc_res["total_products"] >= 1
+    for item in disc_res["products"]:
+        assert item["discount_percent"] >= 40
+
+    fuzzy_res = client.get("/api/products?search=headphons").get_json()
+    assert fuzzy_res["total_products"] >= 1
+
+    shop_html = client.get("/shop").get_data(as_text=True)
+    assert "viewGridBtn" in shop_html and "viewListBtn" in shop_html
+    assert "discountFilterList" in shop_html
+
+    # 4. Admin CSV import with duplicate detection + Catalog Audit endpoint (customer blocked 403)
+    assert customer_client.get("/api/admin/products/audit").status_code == 403
+    audit_res = admin_client.get("/api/admin/products/audit")
+    assert audit_res.status_code == 200
+    assert audit_res.get_json()["total_products"] >= 12
+
+    csv_payload = (
+        "name,category,price,mrp,stock,brand,sku,gtin_barcode,country_of_origin,description\n"
+        "Imported Brass Lamp,Home & Kitchen,1499,1999,10,VELORA Craft,IMP-LAMP-01,8909998887771,India,Solid spun brass desk lamp crafted cleanly.\n"
+        "Duplicate SKU Item,Home & Kitchen,999,1299,5,VELORA Craft,VLR-UNIQUE-777,,India,Should be skipped as duplicate SKU.\n"
+    )
+    assert customer_client.post("/api/admin/products/import", json={"csv_text": csv_payload}).status_code == 403
+    imp_res = admin_client.post("/api/admin/products/import", json={"csv_text": csv_payload})
+    assert imp_res.status_code == 201
+    imp_json = imp_res.get_json()
+    assert imp_json["created"] == 1
+    assert len(imp_json["skipped_duplicates"]) == 1
+    with app.app_context():
+        imported = Product.query.filter_by(sku="IMP-LAMP-01").first()
+        assert imported is not None
+        assert imported.gtin_barcode == "8909998887771"
+        assert float(imported.mrp) == 1999.0
+        assert StockMovement.query.filter_by(product_id=imported.id, movement_type="csv_import").count() == 1

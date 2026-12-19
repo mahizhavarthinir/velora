@@ -46,6 +46,11 @@
           Brand: <strong>{{ product.brand or 'VELORA' }}</strong> &middot;
           Manufacturer: <strong>{{ product.manufacturer or product.brand or 'VELORA Commerce' }}</strong> &middot;
           SKU: <strong>{{ product.sku or ('VLR-%05d'|format(product.id)) }}</strong>
+          {% if product.gtin_barcode %}&middot; GTIN: <strong>{{ product.gtin_barcode }}</strong>{% endif %}
+          {% if product.country_of_origin %}&middot; Origin: <strong>{{ product.country_of_origin }}</strong>{% endif %}
+          {% if product.verification_status == 'verified' %}
+          <span class="pill pill--success" style="margin-left:4px;">Verified Catalogue</span>
+          {% endif %}
         </div>
 
         <div class="product-card__rating" style="margin-bottom:0;">
@@ -61,7 +66,9 @@
 
         <div class="product-detail__price-row">
           <span class="product-detail__price js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</span>
-          {% if product.active_flash_sale %}
+          {% if product.mrp %}
+          <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.mrp|float) }}" style="font-size:1.1rem;" title="MRP">{{ format_price(product.mrp) }}</span>
+          {% elif product.active_flash_sale %}
           <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.price|float) }}" style="font-size:1.1rem;">{{ format_price(product.price) }}</span>
           {% elif product.original_price %}
           <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.original_price|float) }}" style="font-size:1.1rem;">{{ format_price(product.original_price) }}</span>

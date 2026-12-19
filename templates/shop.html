@@ -80,6 +80,16 @@
       </div>
 
       <div class="filter-panel__group">
+        <div class="filter-panel__heading">Discount</div>
+        <div class="filter-chips" id="discountFilterList">
+          <button type="button" class="filter-chip is-active" data-discount="">All Deals</button>
+          <button type="button" class="filter-chip" data-discount="10">10% Off or More</button>
+          <button type="button" class="filter-chip" data-discount="25">25% Off or More</button>
+          <button type="button" class="filter-chip" data-discount="40">40% Off or More</button>
+        </div>
+      </div>
+
+      <div class="filter-panel__group">
         <div class="filter-panel__heading">Availability &amp; Offers</div>
         <label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; margin-bottom:8px; cursor:pointer;">
           <input type="checkbox" id="inStockCheckbox"> In Stock Only
@@ -122,8 +132,14 @@
             <option value="popular">Popularity</option>
             <option value="rating">Customer Rating</option>
           </select>
+          <div style="display:inline-flex; gap:4px;" role="group" aria-label="Product view layout">
+            <button type="button" id="viewGridBtn" class="btn btn--primary btn--sm" aria-pressed="true" title="Grid view">Grid</button>
+            <button type="button" id="viewListBtn" class="btn btn--outline btn--sm" aria-pressed="false" title="List view">List</button>
+          </div>
         </div>
       </div>
+
+      <div id="shopDidYouMean" style="display:none; margin-bottom:12px; padding:10px 14px; background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); font-size:0.88rem;"></div>
 
       <!-- Top Pagination Bar -->
       <div id="shopPaginationSummaryTop" class="pagination-summary" style="margin-top:0; margin-bottom:10px;"></div>

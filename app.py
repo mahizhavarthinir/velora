@@ -140,7 +140,7 @@ def create_app(config_name: str | None = None) -> Flask:
             "fx_source": fx_info.get("source", ""),
             "format_price": format_price,
             "csrf_token": get_or_create_csrf_token(),
-            "delivery_pincode": session.get("delivery_pincode", ""),
+            "delivery_pincode": session.get("delivery_pincode") or (user.delivery_pincode if user and user.delivery_pincode else ""),
         }
 
     @app.errorhandler(403)
