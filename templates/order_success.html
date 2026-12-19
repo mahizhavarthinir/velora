@@ -34,6 +34,9 @@
         <div>
           <div style="font-size:0.75rem; color:var(--muted); text-transform:uppercase; font-weight:700;">Payment Status</div>
           <div style="font-weight:700; color:var(--success);">{{ order.payment_status }} ({{ order.payment_method }})</div>
+          {% if order.razorpay_payment_id %}
+          <div style="font-size:0.75rem; color:var(--muted); font-family:monospace;">Ref: {{ order.razorpay_payment_id }}</div>
+          {% endif %}
         </div>
         <div>
           <div style="font-size:0.75rem; color:var(--muted); text-transform:uppercase; font-weight:700;">Loyalty Earned</div>
@@ -52,22 +55,22 @@
               <div style="font-size:0.78rem; color:var(--muted);">{{ item.selected_variant or 'Standard' }} &middot; Qty {{ item.quantity }}</div>
             </div>
           </div>
-          <strong>${{ '%.2f'|format((item.price|float) * item.quantity) }}</strong>
+          <strong class="js-price" data-inr="{{ '%.2f'|format((item.price|float) * item.quantity) }}">{{ format_price((item.price|float) * item.quantity) }}</strong>
         </div>
         {% endfor %}
 
-        <div class="summary-row" style="margin-top:8px;"><span>Subtotal</span><span>${{ '%.2f'|format(order.subtotal_amount|float) }}</span></div>
-        <div class="summary-row"><span>Shipping</span><span>{% if order.shipping_cost|float == 0 %}Free{% else %}${{ '%.2f'|format(order.shipping_cost|float) }}{% endif %}</span></div>
+        <div class="summary-row" style="margin-top:8px;"><span>Subtotal</span><span class="js-price" data-inr="{{ '%.2f'|format(order.subtotal_amount|float) }}">{{ format_price(order.subtotal_amount) }}</span></div>
+        <div class="summary-row"><span>Shipping</span><span>{% if order.shipping_cost|float == 0 %}Free{% else %}<span class="js-price" data-inr="{{ '%.2f'|format(order.shipping_cost|float) }}">{{ format_price(order.shipping_cost) }}</span>{% endif %}</span></div>
         {% if order.discount_amount|float > 0 %}
-        <div class="summary-row" style="color:var(--success);"><span>Coupon ({{ order.coupon_code }})</span><span>-${{ '%.2f'|format(order.discount_amount|float) }}</span></div>
+        <div class="summary-row" style="color:var(--success);"><span>Coupon ({{ order.coupon_code }})</span><span>-<span class="js-price" data-inr="{{ '%.2f'|format(order.discount_amount|float) }}">{{ format_price(order.discount_amount) }}</span></span></div>
         {% endif %}
         {% if order.loyalty_discount|float > 0 %}
-        <div class="summary-row" style="color:var(--success);"><span>Loyalty Points ({{ order.loyalty_points_used }} pts)</span><span>-${{ '%.2f'|format(order.loyalty_discount|float) }}</span></div>
+        <div class="summary-row" style="color:var(--success);"><span>Loyalty Points ({{ order.loyalty_points_used }} pts)</span><span>-<span class="js-price" data-inr="{{ '%.2f'|format(order.loyalty_discount|float) }}">{{ format_price(order.loyalty_discount) }}</span></span></div>
         {% endif %}
         {% if order.gift_card_amount|float > 0 %}
-        <div class="summary-row" style="color:var(--success);"><span>Gift Card ({{ order.gift_card_code }})</span><span>-${{ '%.2f'|format(order.gift_card_amount|float) }}</span></div>
+        <div class="summary-row" style="color:var(--success);"><span>Gift Card ({{ order.gift_card_code }})</span><span>-<span class="js-price" data-inr="{{ '%.2f'|format(order.gift_card_amount|float) }}">{{ format_price(order.gift_card_amount) }}</span></span></div>
         {% endif %}
-        <div class="summary-row summary-row--total"><span>Total Paid (Demo)</span><span>${{ '%.2f'|format(order.total_amount|float) }}</span></div>
+        <div class="summary-row summary-row--total"><span>Total Paid (Demo)</span><span class="js-price" data-inr="{{ '%.2f'|format(order.total_amount|float) }}">{{ format_price(order.total_amount) }}</span></div>
       </div>
 
       <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:12px;">

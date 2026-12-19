@@ -16,18 +16,52 @@
       <div class="card-panel">
         <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">LOYALTY REWARDS BALANCE</div>
         <div style="font-family:Manrope,sans-serif; font-size:2rem; font-weight:800; color:var(--coral); margin:6px 0;">{{ current_user.loyalty_points or 0 }} pts</div>
-        <div style="font-size:0.84rem; color:var(--muted);">Worth ${{ '%.2f'|format(((current_user.loyalty_points or 0) // 100) * 5) }} off at checkout (100 pts = $5)</div>
+        <div style="font-size:0.84rem; color:var(--muted);">Worth <span class="js-price" data-inr="{{ ((current_user.loyalty_points or 0) // 100) * 100 }}">{{ format_price(((current_user.loyalty_points or 0) // 100) * 100) }}</span> off at checkout (100 pts = <span class="js-price" data-inr="100">{{ format_price(100) }}</span>)</div>
       </div>
       <div class="card-panel">
-        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">ACCOUNT EMAIL</div>
-        <div style="font-weight:700; font-size:1.05rem; margin:8px 0;">{{ current_user.email }}</div>
-        <a href="{{ url_for('orders.orders_page') }}" class="link-arrow" style="font-size:0.86rem;">View Purchase History &rarr;</a>
+        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">ACCOUNT, MOBILE &amp; SMS CONSENT</div>
+        <div style="font-weight:700; font-size:1.05rem; margin:6px 0;">{{ current_user.email }}</div>
+        <div style="font-size:0.85rem; margin-bottom:10px;">
+          Mobile: <strong>{{ current_user.mobile_number or current_user.phone or 'Not linked' }}</strong>
+          {% if current_user.is_mobile_verified %}
+          <span class="pill pill--success" style="margin-left:4px;">OTP Verified</span>
+          {% else %}
+          <span class="pill pill--new" style="margin-left:4px;">Unverified</span>
+          {% endif %}
+        </div>
+        {% if not current_user.is_mobile_verified %}
+        <div style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:8px; padding:10px; margin-bottom:10px; font-size:0.82rem;">
+          <button type="button" id="accRequestOtpBtn" class="btn btn--primary btn--sm">Verify Mobile via OTP</button>
+          <div id="accOtpVerifyWrap" style="display:none; margin-top:8px;">
+            <div id="accOtpNotice" style="margin-bottom:6px; color:var(--charcoal);"></div>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="accOtpCode" class="input" maxlength="6" placeholder="6-digit OTP" style="padding:6px 8px;">
+              <button type="button" id="accConfirmOtpBtn" class="btn btn--dark btn--sm">Verify</button>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+        <form id="profilePrefsForm" style="display:grid; gap:8px; margin-top:6px;">
+          <div style="display:flex; gap:6px;">
+            <input type="text" id="accNameInput" class="input" value="{{ current_user.name }}" aria-label="Full Name" style="padding:6px 10px;">
+            <button type="submit" class="btn btn--outline btn--sm">Save</button>
+          </div>
+          <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.82rem; cursor:pointer;">
+            <input type="checkbox" id="accSmsOptIn" {% if current_user.sms_opt_in %}checked{% endif %} style="margin-top:2px;">
+            <span>Receive transactional SMS notifications on my verified mobile</span>
+          </label>
+          <div id="profilePrefsStatus" style="font-size:0.8rem;"></div>
+        </form>
       </div>
       <div class="card-panel">
-        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">GIFT CARDS &amp; SUPPORT</div>
-        <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+        <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">SHOPPING HUB &amp; SECURITY</div>
+        <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+          <a href="{{ url_for('orders.orders_page') }}" class="btn btn--primary btn--sm">My Orders</a>
+          <a href="{{ url_for('cart.cart_page') }}" class="btn btn--outline btn--sm">Cart ({{ account_cart_count or 0 }})</a>
+          <button type="button" id="accOpenWishlistBtn" class="btn btn--outline btn--sm">Wishlist ({{ wishlist_count or 0 }})</button>
           <a href="{{ url_for('features.gift_cards_page') }}" class="btn btn--outline btn--sm">Gift Cards</a>
           <a href="{{ url_for('features.support_page') }}" class="btn btn--outline btn--sm">Help Desk</a>
+          <button type="button" id="accountLogoutBtn" class="btn btn--danger btn--sm">Sign Out</button>
         </div>
       </div>
     </div>
@@ -92,6 +126,57 @@
         </form>
       </div>
     </div>
+
+    <div class="about-grid" style="align-items:start; margin-top:24px;">
+      <div class="card-panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+          <h2 style="font-size:1.2rem; font-weight:800; margin:0;">Recent Orders &amp; Invoices</h2>
+          <a href="{{ url_for('orders.orders_page') }}" class="link-arrow" style="font-size:0.85rem;">All Orders &rarr;</a>
+        </div>
+        {% if recent_orders %}
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          {% for o in recent_orders %}
+          <div style="padding:12px; border:1px solid var(--border); border-radius:var(--radius-sm); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <strong>{{ o.order_number }}</strong>
+              <div style="font-size:0.8rem; color:var(--muted);">{{ o.status }} &middot; {{ o.payment_status or 'Demo Paid' }}</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong class="js-price" data-inr="{{ '%.2f'|format(o.total_amount|float) }}">{{ format_price(o.total_amount) }}</strong>
+              {% if o.payment_status in ('Paid', 'Demo Paid', 'Refunded') %}
+              <a href="/api/orders/{{ o.id }}/invoice" class="btn btn--outline btn--sm">Invoice</a>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p style="color:var(--muted); margin:0;">No orders placed yet. Explore the catalogue to place your first order.</p>
+        {% endif %}
+      </div>
+
+      <div class="card-panel">
+        <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:14px;">Password &amp; Security</h2>
+        <form id="changePasswordForm" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="curPassword">Current Password</label>
+            <input type="password" id="curPassword" class="input" required>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="newPassword">New Password</label>
+              <input type="password" id="newPassword" class="input" placeholder="Min 6 chars" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="confirmNewPassword">Confirm New Password</label>
+              <input type="password" id="confirmNewPassword" class="input" required>
+            </div>
+          </div>
+          <div id="passwordStatusMsg" style="font-size:0.84rem; margin-bottom:10px;"></div>
+          <button type="submit" class="btn btn--dark btn--full">Update Password</button>
+        </form>
+      </div>
+    </div>
   </div>
 </section>
 {% endblock %}
@@ -99,6 +184,101 @@
 {% block extra_js %}
 <script>
 document.addEventListener("DOMContentLoaded", () => {
+  const prefsForm = document.getElementById("profilePrefsForm");
+  const smsToggle = document.getElementById("accSmsOptIn");
+  const prefsStatus = document.getElementById("profilePrefsStatus");
+
+  async function saveProfilePrefs() {
+    prefsStatus.textContent = "";
+    const res = await fetch("/api/account/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("accNameInput").value.trim(),
+        sms_opt_in: Boolean(smsToggle.checked),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      prefsStatus.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error || "Update failed.")}</span>`;
+      return;
+    }
+    prefsStatus.innerHTML = `<span style="color:var(--success); font-weight:600;">Saved preferences.</span>`;
+  }
+
+  if (prefsForm) {
+    prefsForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      saveProfilePrefs();
+    });
+    smsToggle.addEventListener("change", saveProfilePrefs);
+  }
+
+  const reqOtpBtn = document.getElementById("accRequestOtpBtn");
+  if (reqOtpBtn) {
+    reqOtpBtn.addEventListener("click", async () => {
+      const res = await fetch("/api/account/mobile/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "request" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.VeloraUI.toast(data.error || "Could not send OTP", "error");
+        return;
+      }
+      document.getElementById("accOtpVerifyWrap").style.display = "block";
+      const d = data.otp_dispatch || {};
+      document.getElementById("accOtpNotice").textContent = d.dev_test_otp
+        ? `Development OTP: ${d.dev_test_otp}`
+        : (d.sms_notice || "OTP sent to your mobile.");
+    });
+    document.getElementById("accConfirmOtpBtn")?.addEventListener("click", async () => {
+      const otp = document.getElementById("accOtpCode").value.trim();
+      const res = await fetch("/api/account/mobile/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "verify", otp }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.VeloraUI.toast(data.error || "Invalid OTP", "error");
+        return;
+      }
+      window.location.reload();
+    });
+  }
+
+  document.getElementById("changePasswordForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("passwordStatusMsg");
+    statusEl.textContent = "";
+    const res = await fetch("/api/account/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current_password: document.getElementById("curPassword").value,
+        new_password: document.getElementById("newPassword").value,
+        confirm_password: document.getElementById("confirmNewPassword").value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      statusEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error || "Password change failed.")}</span>`;
+      return;
+    }
+    statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(data.message)}</span>`;
+    e.target.reset();
+  });
+
+  document.getElementById("accOpenWishlistBtn")?.addEventListener("click", () => {
+    document.getElementById("wishlistOpenBtn")?.click();
+  });
+
+  document.getElementById("accountLogoutBtn")?.addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST" });
+    window.location.href = "/login";
+  });
   document.getElementById("addAddressForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const errEl = document.getElementById("addrFormError");

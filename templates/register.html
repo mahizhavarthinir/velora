@@ -5,7 +5,7 @@
 <section class="auth-wrapper">
   <div class="auth-card">
     <h1 class="auth-card__title">Create your account</h1>
-    <p class="auth-card__subtitle">Join VELORA for effortless checkout and real-time order updates.</p>
+    <p class="auth-card__subtitle">Register with your email and Indian mobile number for OTP verification and SMS order updates.</p>
 
     <form id="registerForm" novalidate>
       <div class="form-group">
@@ -19,6 +19,12 @@
       </div>
 
       <div class="form-group">
+        <label class="form-label" for="regMobile">Indian Mobile Number</label>
+        <input type="tel" id="regMobile" class="input" placeholder="+91 9876543210" required>
+        <small style="color:var(--muted); font-size:0.78rem;">Used for OTP verification and real-time SMS delivery updates.</small>
+      </div>
+
+      <div class="form-group">
         <label class="form-label" for="regPassword">Password</label>
         <input type="password" id="regPassword" class="input" placeholder="Minimum 6 characters" required>
       </div>
@@ -28,9 +34,33 @@
         <input type="password" id="regConfirm" class="input" placeholder="Re-enter your password" required>
       </div>
 
+      <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.84rem; color:var(--charcoal); margin-bottom:14px; cursor:pointer;">
+        <input type="checkbox" id="regSmsOptIn" style="margin-top:3px;">
+        <span>Send order status, payment, delivery, and refund SMS alerts to my verified registered mobile number (optional; you can change this anytime in My Account).</span>
+      </label>
+
       <div class="form-error" id="registerError" style="margin-bottom:14px;"></div>
 
-      <button type="submit" id="registerSubmitBtn" class="btn btn--primary btn--lg btn--full">Create Account</button>
+      <button type="submit" id="registerSubmitBtn" class="btn btn--primary btn--lg btn--full">Send Verification OTP</button>
+    </form>
+
+    <!-- OTP Activation Step -->
+    <form id="registerOtpForm" style="display:none;" novalidate>
+      <div id="regOtpBanner" style="padding:12px 14px; border-radius:var(--radius-sm); background:var(--peach-soft); border:1px solid var(--peach); font-size:0.84rem; margin-bottom:16px;"></div>
+
+      <div class="form-group">
+        <label class="form-label" for="regOtpInput">Enter 6-Digit OTP</label>
+        <input type="text" id="regOtpInput" class="input" maxlength="6" inputmode="numeric" placeholder="6-digit OTP" style="letter-spacing:0.25em; font-weight:700; text-align:center;" required>
+      </div>
+
+      <div class="form-error" id="regOtpError" style="margin-bottom:12px;"></div>
+
+      <button type="submit" id="verifyRegOtpBtn" class="btn btn--primary btn--lg btn--full">Verify OTP &amp; Activate Account</button>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
+        <button type="button" id="resendRegOtpBtn" class="btn btn--ghost btn--sm">Resend OTP</button>
+        <button type="button" id="editRegDetailsBtn" class="btn btn--ghost btn--sm">Change Details</button>
+      </div>
     </form>
 
     <p style="margin:22px 0 0; font-size:0.88rem; color:var(--muted); text-align:center;">
@@ -43,55 +73,141 @@
 
 {% block extra_js %}
 <script>
-document.getElementById("registerForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const errEl = document.getElementById("registerError");
-  const btn = document.getElementById("registerSubmitBtn");
-  errEl.textContent = "";
+(() => {
+  let pendingMobile = "";
+  let cooldownTimer = null;
 
-  const name = document.getElementById("regName").value.trim();
-  const email = document.getElementById("regEmail").value.trim();
-  const password = document.getElementById("regPassword").value;
-  const confirm_password = document.getElementById("regConfirm").value;
-
-  if (name.length < 2) {
-    errEl.textContent = "Please enter your full name.";
-    return;
-  }
-  if (password.length < 6) {
-    errEl.textContent = "Password must be at least 6 characters.";
-    return;
-  }
-  if (password !== confirm_password) {
-    errEl.textContent = "Passwords do not match.";
-    return;
+  function startResendCooldown(btn, seconds = 30) {
+    clearInterval(cooldownTimer);
+    let rem = seconds;
+    btn.disabled = true;
+    btn.textContent = `Resend OTP (${rem}s)`;
+    cooldownTimer = setInterval(() => {
+      rem -= 1;
+      if (rem <= 0) {
+        clearInterval(cooldownTimer);
+        btn.disabled = false;
+        btn.textContent = "Resend OTP";
+      } else {
+        btn.textContent = `Resend OTP (${rem}s)`;
+      }
+    }, 1000);
   }
 
-  btn.disabled = true;
-  btn.textContent = "Creating account...";
-  try {
-    const res = await fetch("/api/register", {
+  function renderOtpNotice(bannerEl, dispatch) {
+    const devNote = dispatch.dev_test_otp
+      ? `<div style="margin-top:6px; padding:6px 10px; background:#fff; border-radius:6px; font-weight:700;">Development Mode OTP: <span style="color:var(--coral); letter-spacing:0.15em;">${window.VeloraUI.escapeHtml(dispatch.dev_test_otp)}</span></div>`
+      : "";
+    bannerEl.innerHTML = `
+      <div><strong>OTP Sent to ${window.VeloraUI.escapeHtml(dispatch.masked_mobile || pendingMobile)}</strong></div>
+      <div style="color:var(--muted); margin-top:4px;">${window.VeloraUI.escapeHtml(dispatch.sms_notice || "")}</div>
+      ${devNote}
+    `;
+  }
+
+  const regForm = document.getElementById("registerForm");
+  const otpForm = document.getElementById("registerOtpForm");
+  const resendBtn = document.getElementById("resendRegOtpBtn");
+
+  regForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("registerError");
+    const btn = document.getElementById("registerSubmitBtn");
+    errEl.textContent = "";
+
+    const name = document.getElementById("regName").value.trim();
+    const email = document.getElementById("regEmail").value.trim();
+    const mobile_number = document.getElementById("regMobile").value.trim();
+    const password = document.getElementById("regPassword").value;
+    const confirm_password = document.getElementById("regConfirm").value;
+    const sms_opt_in = Boolean(document.getElementById("regSmsOptIn")?.checked);
+
+    if (name.length < 2) { errEl.textContent = "Please enter your full name."; return; }
+    if (!mobile_number) { errEl.textContent = "Please enter a valid 10-digit Indian mobile number."; return; }
+    if (password.length < 6) { errEl.textContent = "Password must be at least 6 characters."; return; }
+    if (password !== confirm_password) { errEl.textContent = "Passwords do not match."; return; }
+
+    btn.disabled = true;
+    btn.textContent = "Sending OTP...";
+    try {
+      const res = await fetch("/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, mobile_number, password, confirm_password, sms_opt_in }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Registration failed.";
+        return;
+      }
+      pendingMobile = (data.otp_dispatch && data.otp_dispatch.mobile_number) || mobile_number;
+      regForm.style.display = "none";
+      otpForm.style.display = "block";
+      renderOtpNotice(document.getElementById("regOtpBanner"), data.otp_dispatch || {});
+      startResendCooldown(resendBtn, data.otp_dispatch?.resend_cooldown_seconds || 30);
+    } catch {
+      errEl.textContent = "Network error. Please try again.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Send Verification OTP";
+    }
+  });
+
+  otpForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("regOtpError");
+    const btn = document.getElementById("verifyRegOtpBtn");
+    errEl.textContent = "";
+    const otp = document.getElementById("regOtpInput").value.trim();
+
+    btn.disabled = true;
+    btn.textContent = "Verifying...";
+    try {
+      const res = await fetch("/api/auth/register/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mobile_number: pendingMobile, otp }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "OTP verification failed.";
+        return;
+      }
+      const nextUrl = new URLSearchParams(window.location.search).get("next");
+      if (nextUrl && nextUrl.startsWith("/") && !nextUrl.startsWith("//")) {
+        window.location.href = nextUrl;
+      } else {
+        window.location.href = "/";
+      }
+    } catch {
+      errEl.textContent = "Network error while verifying OTP.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Verify OTP & Activate Account";
+    }
+  });
+
+  resendBtn.addEventListener("click", async () => {
+    const errEl = document.getElementById("regOtpError");
+    errEl.textContent = "";
+    const res = await fetch("/api/auth/otp/resend", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password, confirm_password })
+      body: JSON.stringify({ mobile_number: pendingMobile, purpose: "register" }),
     });
     const data = await res.json();
     if (!res.ok) {
-      errEl.textContent = data.error || "Registration failed.";
+      errEl.textContent = data.error || "Unable to resend OTP.";
       return;
     }
-    const nextUrl = new URLSearchParams(window.location.search).get("next");
-    if (nextUrl && nextUrl.startsWith("/") && !nextUrl.startsWith("//")) {
-      window.location.href = nextUrl;
-    } else {
-      window.location.href = "/";
-    }
-  } catch (err) {
-    errEl.textContent = "Network error. Please try again.";
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Create Account";
-  }
-});
+    renderOtpNotice(document.getElementById("regOtpBanner"), data.otp_dispatch || {});
+    startResendCooldown(resendBtn, data.otp_dispatch?.resend_cooldown_seconds || 30);
+  });
+
+  document.getElementById("editRegDetailsBtn").addEventListener("click", () => {
+    otpForm.style.display = "none";
+    regForm.style.display = "block";
+  });
+})();
 </script>
 {% endblock %}

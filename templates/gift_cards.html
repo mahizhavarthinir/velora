@@ -19,7 +19,7 @@
           <span class="pill" style="background:#FFFFFF; color:#292929;">DIGITAL GIFT CARD</span>
         </div>
         <div style="font-size:1.35rem; font-weight:800; font-family:Manrope,sans-serif;">Share Everyday Elegance</div>
-        <div style="font-size:0.84rem; margin-top:6px;">Demo card ready to test at checkout: <strong>VLR-GIFT-50</strong> ($50.00)</div>
+        <div style="font-size:0.84rem; margin-top:6px;">Demo card ready to test at checkout: <strong>VLR-GIFT-50</strong> (<span class="js-price" data-inr="2500">{{ format_price(2500) }}</span>)</div>
       </div>
 
       <h2 style="font-size:1.25rem; font-weight:800; margin-bottom:14px;">Issue a Demo Gift Card</h2>
@@ -27,8 +27,8 @@
       <form id="giftCardPurchaseForm" novalidate>
         <div class="form-row-2">
           <div class="form-group">
-            <label class="form-label" for="gcAmount">Amount ($10 – $1,000)</label>
-            <input type="number" id="gcAmount" class="input" value="50" min="10" max="1000" required>
+            <label class="form-label" for="gcAmount">Amount (&#8377;250 &ndash; &#8377;50,000)</label>
+            <input type="number" id="gcAmount" class="input" value="1500" min="250" max="50000" required>
           </div>
           <div class="form-group">
             <label class="form-label" for="gcRecipient">Recipient Email</label>
@@ -90,7 +90,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <strong style="color:var(--charcoal);">${window.VeloraUI.escapeHtml(c.code)}</strong>
           <div style="font-size:0.78rem;">For: ${window.VeloraUI.escapeHtml(c.recipient_email)}</div>
         </div>
-        <strong style="color:var(--success);">$${c.balance.toFixed(2)}</strong>
+        <strong style="color:var(--success);">${window.VeloraCurrency.format(c.balance)}</strong>
       </div>
     `).join("");
   }
@@ -117,7 +117,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       document.getElementById("gcIssuedResult").innerHTML = `
         <div style="padding:12px; border-radius:8px; background:var(--success-soft); color:var(--success); font-size:0.9rem;">
-          Issued! Code: <strong>${window.VeloraUI.escapeHtml(data.gift_card.code)}</strong> ($${data.gift_card.balance.toFixed(2)})
+          Issued! Code: <strong>${window.VeloraUI.escapeHtml(data.gift_card.code)}</strong> (${window.VeloraCurrency.format(data.gift_card.balance)})
         </div>`;
       loadMyGiftCards();
     });
@@ -136,7 +136,11 @@ document.addEventListener("DOMContentLoaded", () => {
       out.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error)}</span>`;
       return;
     }
-    out.innerHTML = `<span style="color:var(--success); font-weight:700;">Active Balance: $${data.gift_card.balance.toFixed(2)}</span>`;
+    out.innerHTML = `<span style="color:var(--success); font-weight:700;">Active Balance: ${window.VeloraCurrency.format(data.gift_card.balance)}</span>`;
+  });
+
+  window.addEventListener("velora:currency-changed", () => {
+    loadMyGiftCards();
   });
 
   loadMyGiftCards();

@@ -4,8 +4,9 @@
 {% block content %}
 <section class="page-hero">
   <div class="container">
+    <span class="section__eyebrow">{{ categories|length }} Departments &middot; {{ total_products }} Verified Products</span>
     <h1 class="page-hero__title">Shop All Products</h1>
-    <p class="page-hero__subtitle">Curated essentials with instant search, flash deals, and live stock availability.</p>
+    <p class="page-hero__subtitle">Browse every product in our multi-brand marketplace with category, brand, price, search &amp; top/bottom pagination.</p>
   </div>
 </section>
 
@@ -13,22 +14,69 @@
   <div class="shop-layout">
     <aside class="filter-panel" aria-label="Product Filters">
       <div class="filter-panel__group">
-        <div class="filter-panel__heading">Category</div>
-        <div class="filter-chips" id="categoryFilterList">
-          <button type="button" class="filter-chip is-active" data-category="">All Categories</button>
+        <div class="filter-panel__heading">Departments ({{ categories|length }})</div>
+        <input
+          type="search"
+          id="categorySidebarSearch"
+          class="input category-search-input"
+          placeholder="Filter categories..."
+          aria-label="Filter categories"
+        >
+        <div class="filter-chips filter-chips--scroll" id="categoryFilterList">
+          <button type="button" class="filter-chip is-active" data-category="">
+            <span>All Categories</span>
+            <span class="filter-chip__count">{{ total_products }}</span>
+          </button>
           {% for cat in categories %}
-          <button type="button" class="filter-chip" data-category="{{ cat.name }}">{{ cat.name }}</button>
+          <button type="button" class="filter-chip" data-category="{{ cat.name }}">
+            <span>{{ cat.name }}</span>
+            <span class="filter-chip__count">{{ category_counts.get(cat.name, 0) }}</span>
+          </button>
           {% endfor %}
         </div>
       </div>
 
+      {% if brands %}
       <div class="filter-panel__group">
-        <div class="filter-panel__heading">Price Range ($)</div>
+        <div class="filter-panel__heading">Brands ({{ brands|length }})</div>
+        <input
+          type="search"
+          id="brandSidebarSearch"
+          class="input category-search-input"
+          placeholder="Filter brands..."
+          aria-label="Filter brands"
+        >
+        <div class="filter-chips filter-chips--scroll" id="brandFilterList" style="max-height:220px;">
+          <button type="button" class="filter-chip is-active" data-brand="">
+            <span>All Brands</span>
+            <span class="filter-chip__count">{{ total_products }}</span>
+          </button>
+          {% for b in brands %}
+          <button type="button" class="filter-chip" data-brand="{{ b.name }}">
+            <span>{{ b.name }}</span>
+            <span class="filter-chip__count">{{ b.count }}</span>
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="filter-panel__group">
+        <div class="filter-panel__heading">Price Range (<span class="js-currency-symbol">{% if active_currency == 'USD' %}${% else %}&#8377;{% endif %}</span>)</div>
         <div class="price-inputs">
           <input type="number" id="minPriceInput" class="input" placeholder="Min" min="0" step="1">
           <input type="number" id="maxPriceInput" class="input" placeholder="Max" min="0" step="1">
         </div>
         <button type="button" id="applyPriceBtn" class="btn btn--outline btn--sm btn--full" style="margin-top:10px;">Apply Price</button>
+      </div>
+
+      <div class="filter-panel__group">
+        <div class="filter-panel__heading">Verified Customer Rating</div>
+        <div class="filter-chips" id="ratingFilterList">
+          <button type="button" class="filter-chip is-active" data-rating="">All Ratings</button>
+          <button type="button" class="filter-chip" data-rating="4">&#9733; 4.0 &amp; Up (Verified)</button>
+          <button type="button" class="filter-chip" data-rating="3">&#9733; 3.0 &amp; Up (Verified)</button>
+        </div>
       </div>
 
       <div class="filter-panel__group">
@@ -48,10 +96,10 @@
     </aside>
 
     <div>
-      <div class="shop-toolbar">
+      <div class="shop-toolbar" id="shopToolbarTop">
         <form id="shopSearchForm" class="shop-toolbar__search">
           <div class="search-input-wrap">
-            <input type="search" id="shopSearchInput" class="input" style="padding-right:44px;" placeholder="Search products..." aria-label="Search products">
+            <input type="search" id="shopSearchInput" class="input" style="padding-right:44px;" placeholder="Search {{ total_products }}+ products, brands, categories..." aria-label="Search products">
             <button type="button" class="voice-btn" id="shopVoiceBtn" title="Voice Search" aria-label="Voice search">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
             </button>
@@ -61,19 +109,29 @@
 
         <div class="shop-toolbar__meta">
           <span class="shop-toolbar__count" id="resultsCount">Loading products...</span>
+          <select id="perPageSelect" class="select" style="width:auto; min-width:130px;" aria-label="Products per page">
+            <option value="25" selected>25 / Page</option>
+            <option value="50">50 / Page</option>
+            <option value="100">100 / Page</option>
+            <option value="all">View All</option>
+          </select>
           <select id="sortSelect" class="select" style="width:auto; min-width:185px;" aria-label="Sort products">
             <option value="newest">Sort: Newest</option>
             <option value="price_asc">Price: Low to High</option>
             <option value="price_desc">Price: High to Low</option>
-            <option value="popular">Most Popular</option>
-            <option value="rating">Highest Rated</option>
+            <option value="popular">Popularity</option>
+            <option value="rating">Customer Rating</option>
           </select>
         </div>
       </div>
 
+      <!-- Top Pagination Bar -->
+      <div id="shopPaginationSummaryTop" class="pagination-summary" style="margin-top:0; margin-bottom:10px;"></div>
+      <nav id="shopPaginationTop" class="pagination-bar" style="margin-top:0; margin-bottom:20px;" aria-label="Top Catalogue Pagination"></nav>
+
       <!-- Skeleton Loading State -->
       <div id="shopLoading" class="product-grid product-grid--shop" style="display:none;">
-        {% for _ in range(6) %}
+        {% for _ in range(8) %}
         <div class="skeleton-card">
           <div class="skeleton-box" style="aspect-ratio:1/1; margin-bottom:14px;"></div>
           <div class="skeleton-box" style="height:14px; width:45%; margin-bottom:8px;"></div>
@@ -87,11 +145,22 @@
 
       <div id="shopEmptyState" class="empty-state" style="display:none;">
         <h3 class="empty-state__title">No matching products found</h3>
-        <p class="empty-state__text">Try clearing a filter or searching for another keyword.</p>
-        <button type="button" id="emptyResetBtn" class="btn btn--primary">View All Products</button>
+        <p class="empty-state__text">Try clearing a filter, checking spelling, or exploring one of our popular departments below:</p>
+        <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-bottom:18px;">
+          {% for cat in categories[:6] %}
+          <button type="button" class="btn btn--outline btn--sm js-empty-suggest-cat" data-category="{{ cat.name }}">{{ cat.name }}</button>
+          {% endfor %}
+        </div>
+        <button type="button" id="emptyResetBtn" class="btn btn--primary">View All {{ total_products }} Products</button>
       </div>
 
-      <div id="shopPagination" class="pagination-bar"></div>
+      <div style="text-align:center; margin-top:24px;" id="loadMoreWrap">
+        <button type="button" id="loadMoreCatalogBtn" class="btn btn--outline" style="display:none;">Load Next 25 Products Below</button>
+      </div>
+
+      <!-- Bottom Pagination Bar -->
+      <div id="shopPaginationSummary" class="pagination-summary"></div>
+      <nav id="shopPagination" class="pagination-bar" aria-label="Catalogue Pagination"></nav>
     </div>
   </div>
 </section>

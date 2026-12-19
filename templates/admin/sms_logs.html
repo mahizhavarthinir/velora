@@ -1,0 +1,146 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}SMS &amp; OTP Delivery Logs — VELORA Admin{% endblock %}
+{% block page_heading %}Transactional SMS, DLT &amp; DLR Delivery Logs{% endblock %}
+
+{% block admin_content %}
+<div id="dltReadinessBanner" style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:20px; font-size:0.86rem;">
+  Checking MSG91 &amp; TRAI DLT readiness...
+</div>
+
+<div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+  <select id="smsStatusFilter" class="select" style="width:210px;">
+    <option value="">All Statuses</option>
+    <option value="delivered">Delivered (DLR Confirmed)</option>
+    <option value="sent">Sent (Telecom Submitted)</option>
+    <option value="gateway_accepted">Gateway Accepted</option>
+    <option value="dev_simulated">Dev Simulated</option>
+    <option value="failed">Failed</option>
+  </select>
+  <select id="smsEventFilter" class="select" style="width:210px;">
+    <option value="">All Event Types</option>
+    <option value="otp_register">Registration OTP</option>
+    <option value="otp_login">Login OTP</option>
+    <option value="order_confirmed">Order Confirmed</option>
+    <option value="payment_confirmed">Payment Confirmed</option>
+    <option value="payment_failed">Payment Failed</option>
+    <option value="order_processing">Order Processing</option>
+    <option value="order_shipped">Order Shipped</option>
+    <option value="out_for_delivery">Out for Delivery</option>
+    <option value="order_delivered">Delivered</option>
+    <option value="order_cancelled">Cancelled</option>
+    <option value="refund_update">Refund Update</option>
+  </select>
+</div>
+
+<div class="table-card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Mobile</th>
+          <th>Event</th>
+          <th>Provider / DLT PE &amp; TE</th>
+          <th>Delivery Status &amp; DLR</th>
+          <th>Message</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="adminSmsLogsBody">
+        <tr><td colspan="7" style="color:var(--muted);">Loading SMS logs...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const tbody = document.getElementById("adminSmsLogsBody");
+  const banner = document.getElementById("dltReadinessBanner");
+  const stFilter = document.getElementById("smsStatusFilter");
+  const evFilter = document.getElementById("smsEventFilter");
+
+  function statusPill(status) {
+    if (status === "delivered") return "pill--success";
+    if (status === "failed") return "pill--oos";
+    if (status === "gateway_accepted" || status === "sent") return "pill--new";
+    return "pill--flash";
+  }
+
+  async function loadSmsLogs() {
+    const q = new URLSearchParams();
+    if (stFilter.value) q.set("status", stFilter.value);
+    if (evFilter.value) q.set("event_type", evFilter.value);
+    const res = await fetch(`/api/admin/sms-logs?${q.toString()}`);
+    const data = await res.json();
+    const r = data.readiness || {};
+    const tplCount = Object.values(r.templates_configured || {}).filter(Boolean).length;
+    const tplTotal = Object.keys(r.templates_configured || {}).length;
+    banner.innerHTML = `
+      <div><strong>MSG91 &amp; TRAI DLT Status:</strong>
+        Provider=<code>${window.VeloraUI.escapeHtml(r.provider || "development")}</code> &middot;
+        Auth Key: <strong>${r.auth_key_configured ? "Configured" : "Missing"}</strong> &middot;
+        PE ID: <strong>${r.pe_id_configured ? "Configured" : "Missing"}</strong> &middot;
+        Webhook Secret: <strong>${r.webhook_secret_configured ? "Configured" : "Missing"}</strong> &middot;
+        DLT Templates: <strong>${tplCount}/${tplTotal}</strong>
+      </div>
+      <div style="margin-top:4px; color:var(--muted);">
+        ${r.production_ready
+          ? "Live MSG91 DLT gateway active. Final delivery states update automatically via /api/webhooks/msg91/dlr."
+          : "Remaining in honest Development/Testing Mode until all MSG91 credentials, PE ID, and registered DLT Template IDs are configured in .env."}
+      </div>
+    `;
+
+    const logs = data.logs || [];
+    if (!logs.length) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:28px; color:var(--muted);">No SMS logs recorded yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = logs.map((l) => `
+      <tr>
+        <td style="white-space:nowrap; font-size:0.78rem; color:var(--muted);">${new Date(l.created_at).toLocaleString()}</td>
+        <td><strong>${window.VeloraUI.escapeHtml(l.mobile_number)}</strong></td>
+        <td><span class="pill pill--new">${window.VeloraUI.escapeHtml(l.event_type)}</span></td>
+        <td style="font-size:0.78rem;">
+          <div><strong>${window.VeloraUI.escapeHtml(l.provider)}</strong> (${window.VeloraUI.escapeHtml(l.sender_id)})</div>
+          <div style="color:var(--muted);">PE: ${window.VeloraUI.escapeHtml(l.dlt_pe_id || "-")}</div>
+          <div style="color:var(--muted);">TE: ${window.VeloraUI.escapeHtml(l.dlt_template_id || "-")}</div>
+          ${l.provider_message_id ? `<div style="color:var(--muted);">ReqID: ${window.VeloraUI.escapeHtml(l.provider_message_id)}</div>` : ""}
+        </td>
+        <td>
+          <span class="pill ${statusPill(l.status)}">${window.VeloraUI.escapeHtml(l.status)}</span>
+          ${l.retry_count > 0 ? `<span style="font-size:0.72rem; color:var(--muted);">(${l.retry_count} retry)</span>` : ""}
+          ${l.delivery_status_detail ? `<div style="font-size:0.74rem; color:var(--muted); max-width:210px;">${window.VeloraUI.escapeHtml(l.delivery_status_detail)}</div>` : ""}
+          ${l.delivered_at ? `<div style="font-size:0.72rem; color:var(--success);">Delivered: ${new Date(l.delivered_at).toLocaleTimeString()}</div>` : ""}
+        </td>
+        <td style="font-size:0.8rem; max-width:300px;">${window.VeloraUI.escapeHtml(l.message_body)}</td>
+        <td>
+          ${l.status === "failed" ? `<button type="button" class="btn btn--outline btn--sm js-retry-sms" data-id="${l.id}">Retry</button>` : `<span style="color:var(--muted); font-size:0.78rem;">&mdash;</span>`}
+        </td>
+      </tr>
+    `).join("");
+  }
+
+  tbody.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".js-retry-sms");
+    if (!btn) return;
+    btn.disabled = true;
+    const res = await fetch(`/api/admin/sms-logs/${btn.dataset.id}/retry`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      window.VeloraUI.toast(data.error || "Retry blocked.", "error");
+      btn.disabled = false;
+      return;
+    }
+    window.VeloraUI.toast("SMS retry dispatched.", "success");
+    loadSmsLogs();
+  });
+
+  stFilter.addEventListener("change", loadSmsLogs);
+  evFilter.addEventListener("change", loadSmsLogs);
+  loadSmsLogs();
+});
+</script>
+{% endblock %}

@@ -1,4 +1,11 @@
 (function () {
+  function fmtAdminMoney(v) {
+    if (window.VeloraCurrency) return window.VeloraCurrency.format(v);
+    const num = Math.round((Number(v) || 0) * 100) / 100;
+    const hasCents = Math.abs(num - Math.round(num)) > 0.001;
+    return `\u20B9${num.toLocaleString("en-IN", { minimumFractionDigits: hasCents ? 2 : 0, maximumFractionDigits: hasCents ? 2 : 0 })}`;
+  }
+
   function confirmAction(title, message, proceedLabel = "Confirm") {
     return new Promise((resolve) => {
       const modal = document.getElementById("confirmDialogModal");
@@ -42,16 +49,16 @@
     kpiProducts.textContent = s.total_products;
     document.getElementById("kpiCustomers").textContent = s.total_customers;
     document.getElementById("kpiOrders").textContent = s.total_orders;
-    document.getElementById("kpiRevenue").textContent = `$${s.total_revenue.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    document.getElementById("kpiRevenue").textContent = fmtAdminMoney(s.total_revenue);
     document.getElementById("kpiLowStock").textContent = `${s.low_stock_count} item(s) low on stock`;
     document.getElementById("kpiPendingOrders").textContent = `${s.pending_orders_count} active order(s)`;
     const salesWin = document.getElementById("kpiSalesWindow");
     if (salesWin) {
-      salesWin.textContent = `Today $${s.daily_sales.toFixed(0)} · 7d $${s.weekly_sales.toFixed(0)} · 30d $${s.monthly_sales.toFixed(0)}`;
+      salesWin.textContent = `Today ${fmtAdminMoney(s.daily_sales)} · 7d ${fmtAdminMoney(s.weekly_sales)} · 30d ${fmtAdminMoney(s.monthly_sales)}`;
     }
     const salesLine = document.getElementById("salesSummaryLine");
     if (salesLine) {
-      salesLine.textContent = `Daily: $${s.daily_sales.toFixed(2)} · Weekly: $${s.weekly_sales.toFixed(2)} · Monthly: $${s.monthly_sales.toFixed(2)}`;
+      salesLine.textContent = `Daily: ${fmtAdminMoney(s.daily_sales)} · Weekly: ${fmtAdminMoney(s.weekly_sales)} · Monthly: ${fmtAdminMoney(s.monthly_sales)}`;
     }
     const retBadge = document.getElementById("pendingReturnsBadge");
     if (retBadge) {
@@ -66,8 +73,8 @@
         .map((d) => {
           const hPct = Math.max(6, Math.round((d.revenue / maxVal) * 100));
           return `
-          <div class="chart-bar-col" title="${d.label}: $${d.revenue.toFixed(2)}">
-            <div style="font-size:0.72rem; font-weight:700; color:var(--muted);">$${d.revenue.toFixed(0)}</div>
+          <div class="chart-bar-col" title="${d.label}: ${fmtAdminMoney(d.revenue)}">
+            <div style="font-size:0.72rem; font-weight:700; color:var(--muted);">${fmtAdminMoney(d.revenue)}</div>
             <div class="chart-bar-fill" style="height:${hPct}%;"></div>
             <div style="font-size:0.72rem; color:var(--muted);">${window.VeloraUI.escapeHtml(d.label)}</div>
           </div>`;
@@ -87,7 +94,7 @@
           <tr>
             <td><strong>${window.VeloraUI.escapeHtml(t.name)}</strong></td>
             <td>${t.units_sold}</td>
-            <td><strong>$${t.revenue.toFixed(2)}</strong></td>
+            <td><strong>${fmtAdminMoney(t.revenue)}</strong></td>
           </tr>
         `
           )
@@ -105,7 +112,7 @@
         <tr>
           <td><strong>${window.VeloraUI.escapeHtml(o.order_number)}</strong></td>
           <td>${window.VeloraUI.escapeHtml(o.customer_name)}</td>
-          <td>$${o.total_amount.toFixed(2)}</td>
+          <td>${fmtAdminMoney(o.total_amount)}</td>
           <td><span class="status-badge status-badge--${o.status}">${o.status}</span></td>
         </tr>
       `
@@ -137,6 +144,7 @@
 
     const searchInput = document.getElementById("adminProductSearch");
     const catFilter = document.getElementById("adminCategoryFilter");
+    const reviewFilter = document.getElementById("adminImageReviewFilter");
     const productModal = document.getElementById("productFormModal");
     const categoriesModal = document.getElementById("categoriesModal");
     const prodCategorySelect = document.getElementById("prodCategory");
@@ -177,6 +185,7 @@
       const params = new URLSearchParams({ per_page: "100" });
       if (searchInput.value.trim()) params.set("search", searchInput.value.trim());
       if (catFilter.value) params.set("category", catFilter.value);
+      if (reviewFilter && reviewFilter.checked) params.set("image_needs_review", "true");
 
       const res = await fetch(`/api/products?${params.toString()}`);
       const data = await res.json();
@@ -202,7 +211,7 @@
           </td>
           <td>${window.VeloraUI.escapeHtml(p.category)}</td>
           <td>
-            <strong>$${p.price.toFixed(2)}</strong>
+            <strong>${fmtAdminMoney(p.price)}</strong>
             ${p.is_flash_sale ? `<div class="pill pill--flash" style="margin-top:4px;">Flash</div>` : ""}
           </td>
           <td>
@@ -211,10 +220,12 @@
           <td>
             ${p.is_featured ? `<span class="pill pill--new">Featured</span>` : ""}
             ${p.is_new_arrival ? `<span class="pill pill--success">New</span>` : ""}
+            ${p.image_needs_review ? `<span class="pill pill--oos" style="margin-top:4px;">Photo Review</span>` : ""}
           </td>
           <td>
-            <div style="display:flex; gap:8px;">
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
               <button type="button" class="btn btn--outline btn--sm js-edit-product" data-id="${p.id}">Edit</button>
+              <button type="button" class="btn btn--outline btn--sm js-toggle-photo-flag" data-id="${p.id}" data-flag="${p.image_needs_review ? "false" : "true"}">${p.image_needs_review ? "Clear Flag" : "Flag Photo"}</button>
               <button type="button" class="btn btn--danger btn--sm js-delete-product" data-id="${p.id}" data-name="${window.VeloraUI.escapeHtml(p.name)}">Delete</button>
             </div>
           </td>
@@ -230,6 +241,8 @@
         document.getElementById("productModalTitle").textContent = "Edit Product";
         document.getElementById("prodId").value = product.id;
         document.getElementById("prodName").value = product.name;
+        if (document.getElementById("prodBrand")) document.getElementById("prodBrand").value = product.brand || "";
+        if (document.getElementById("prodSku")) document.getElementById("prodSku").value = product.sku || "";
         document.getElementById("prodCategory").value = product.category;
         document.getElementById("prodSubcategory").value = product.subcategory || "";
         document.getElementById("prodStock").value = product.stock;
@@ -239,16 +252,22 @@
         document.getElementById("prodDescription").value = product.description;
         document.getElementById("prodImage").value = product.image;
         document.getElementById("prodGallery").value = (product.gallery_images || []).join(", ");
+        const specEl = document.getElementById("prodSpecifications");
+        if (specEl) specEl.value = product.specifications && Object.keys(product.specifications).length ? JSON.stringify(product.specifications) : "";
         document.getElementById("prodFeatured").checked = product.is_featured;
         document.getElementById("prodNewArrival").checked = product.is_new_arrival;
         document.getElementById("prodBestSeller").checked = product.is_best_seller;
         document.getElementById("prodFlashSale").checked = product.is_flash_sale;
+        const flagEl = document.getElementById("prodImageNeedsReview");
+        if (flagEl) flagEl.checked = Boolean(product.image_needs_review);
       } else {
         document.getElementById("productModalTitle").textContent = "Add New Product";
         document.getElementById("productForm").reset();
         document.getElementById("prodId").value = "";
         document.getElementById("prodImage").value = "/static/images/prod-headphones.jpg";
         document.getElementById("prodNewArrival").checked = true;
+        const flagEl = document.getElementById("prodImageNeedsReview");
+        if (flagEl) flagEl.checked = false;
       }
       productModal.classList.add("is-open");
     }
@@ -285,6 +304,8 @@
 
       const payload = {
         name: document.getElementById("prodName").value.trim(),
+        brand: document.getElementById("prodBrand") ? document.getElementById("prodBrand").value.trim() : "",
+        sku: document.getElementById("prodSku") ? document.getElementById("prodSku").value.trim() : "",
         category: document.getElementById("prodCategory").value,
         subcategory: document.getElementById("prodSubcategory").value.trim(),
         stock: Number(document.getElementById("prodStock").value),
@@ -299,7 +320,17 @@
         is_new_arrival: document.getElementById("prodNewArrival").checked,
         is_best_seller: document.getElementById("prodBestSeller").checked,
         is_flash_sale: flashActive,
+        image_needs_review: Boolean(document.getElementById("prodImageNeedsReview")?.checked),
       };
+      const specRaw = document.getElementById("prodSpecifications")?.value.trim();
+      if (specRaw) {
+        try {
+          payload.specifications = JSON.parse(specRaw);
+        } catch {
+          errEl.textContent = "Specifications must be valid JSON (e.g. {\"Material\": \"Cotton\"}).";
+          return;
+        }
+      }
 
       const url = id ? `/api/products/${id}` : "/api/products";
       const method = id ? "PUT" : "POST";
@@ -357,6 +388,20 @@
     });
 
     tbody.addEventListener("click", async (e) => {
+      const flagBtn = e.target.closest(".js-toggle-photo-flag");
+      if (flagBtn) {
+        const flagVal = flagBtn.dataset.flag === "true";
+        const r = await fetch(`/api/products/${flagBtn.dataset.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image_needs_review: flagVal }),
+        });
+        if (r.ok) {
+          window.VeloraUI.toast(flagVal ? "Product flagged for photo review." : "Photo review flag cleared.", "success");
+          await loadProducts();
+        }
+        return;
+      }
       const editBtn = e.target.closest(".js-edit-product");
       if (editBtn) {
         const prod = allProducts.find((p) => p.id === Number(editBtn.dataset.id));
@@ -398,6 +443,7 @@
 
     searchInput.addEventListener("input", loadProducts);
     catFilter.addEventListener("change", loadProducts);
+    if (reviewFilter) reviewFilter.addEventListener("change", loadProducts);
 
     await loadCategories();
     await loadProducts();
@@ -410,7 +456,7 @@
     const searchInput = document.getElementById("adminOrderSearch");
     const statusFilter = document.getElementById("adminOrderStatusFilter");
     const modal = document.getElementById("adminOrderModal");
-    const statuses = ["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled"];
+    const statuses = ["Pending", "Confirmed", "Processing", "Shipped", "Out for Delivery", "Delivered", "Cancelled"];
 
     document.getElementById("closeAdminOrderModalBtn").addEventListener("click", () => {
       modal.classList.remove("is-open");
@@ -441,7 +487,7 @@
           </td>
           <td>${new Date(o.created_at).toLocaleDateString()}</td>
           <td>${o.item_count}</td>
-          <td><strong>$${o.total_amount.toFixed(2)}</strong></td>
+          <td><strong>${fmtAdminMoney(o.total_amount)}</strong></td>
           <td><span class="status-badge status-badge--${o.status}">${o.status}</span></td>
           <td>
             <select class="select js-order-status" data-id="${o.id}" style="padding:6px 10px; min-width:130px;">
@@ -496,13 +542,13 @@
               (item) => `
             <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:8px;">
               <span>${window.VeloraUI.escapeHtml(item.product_name)} (${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")}) &times; ${item.quantity}</span>
-              <strong>$${item.line_total.toFixed(2)}</strong>
+              <strong>${fmtAdminMoney(item.line_total)}</strong>
             </div>
           `
             )
             .join("")}
         </div>
-        <div class="summary-row summary-row--total"><span>Total</span><span>$${o.total_amount.toFixed(2)}</span></div>
+        <div class="summary-row summary-row--total"><span>Total</span><span>${fmtAdminMoney(o.total_amount)}</span></div>
       `;
       modal.classList.add("is-open");
     });
@@ -529,8 +575,8 @@
           (c) => `
         <tr>
           <td><strong>${window.VeloraUI.escapeHtml(c.code)}</strong></td>
-          <td>${c.discount_type === "percent" ? c.discount_value + "%" : "$" + c.discount_value.toFixed(2)}</td>
-          <td>$${c.min_order_amount.toFixed(2)}</td>
+          <td>${c.discount_type === "percent" ? c.discount_value + "%" : fmtAdminMoney(c.discount_value)}</td>
+          <td>${fmtAdminMoney(c.min_order_amount)}</td>
           <td>${c.usage_count}</td>
           <td><span class="pill ${c.is_active ? "pill--success" : "pill--oos"}">${c.is_active ? "Active" : "Paused"}</span></td>
           <td>
@@ -719,17 +765,46 @@
         (c) => `
       <tr>
         <td><strong>${window.VeloraUI.escapeHtml(c.name)}</strong></td>
-        <td>${window.VeloraUI.escapeHtml(c.email)}</td>
+        <td>
+          <div>${window.VeloraUI.escapeHtml(c.email)}</div>
+          <div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(c.mobile_number || "No mobile")} ${c.is_mobile_verified ? '<span class="pill pill--success" style="font-size:0.68rem;">Verified</span>' : ""}</div>
+        </td>
+        <td>
+          <span class="pill ${c.is_active ? "pill--success" : "pill--oos"}">${c.is_active ? "Active" : "Suspended"}</span>
+          <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">SMS: ${c.sms_opt_in ? "Opted In" : "Opted Out"}</div>
+        </td>
         <td>${new Date(c.created_at).toLocaleDateString()}</td>
         <td>${c.order_count}</td>
-        <td>$${c.total_spent.toFixed(2)}</td>
-        <td><button type="button" class="btn btn--outline btn--sm js-view-customer" data-id="${c.id}">View</button></td>
+        <td>${fmtAdminMoney(c.total_spent)}</td>
+        <td>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn--outline btn--sm js-view-customer" data-id="${c.id}">View</button>
+            <button type="button" class="btn btn--outline btn--sm js-toggle-cust-active" data-id="${c.id}" data-active="${c.is_active ? "false" : "true"}">${c.is_active ? "Suspend" : "Activate"}</button>
+          </div>
+        </td>
       </tr>
     `
       )
       .join("");
 
     tbody.addEventListener("click", async (e) => {
+      const toggleBtn = e.target.closest(".js-toggle-cust-active");
+      if (toggleBtn) {
+        const nextActive = toggleBtn.dataset.active === "true";
+        const r = await fetch(`/api/admin/customers/${toggleBtn.dataset.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        const d = await r.json();
+        if (r.ok) {
+          window.VeloraUI.toast(nextActive ? "Customer activated." : "Customer suspended.", "success");
+          window.location.reload();
+        } else {
+          window.VeloraUI.toast(d.error || "Update failed.", "error");
+        }
+        return;
+      }
       const btn = e.target.closest(".js-view-customer");
       if (!btn) return;
       const dRes = await fetch(`/api/admin/customers/${btn.dataset.id}`);
@@ -741,7 +816,7 @@
       document.getElementById("customerModalBody").innerHTML = `
         <div style="background:var(--surface-subtle); padding:14px; border-radius:8px; margin-bottom:16px; font-size:0.88rem;">
           <div><strong>Email:</strong> ${window.VeloraUI.escapeHtml(c.email)}</div>
-          <div style="margin-top:4px;"><strong>Loyalty Points:</strong> ${c.loyalty_points} pts &middot; <strong>Total Orders:</strong> ${c.order_count} &middot; <strong>Spend:</strong> $${c.total_spent.toFixed(2)}</div>
+          <div style="margin-top:4px;"><strong>Loyalty Points:</strong> ${c.loyalty_points} pts &middot; <strong>Total Orders:</strong> ${c.order_count} &middot; <strong>Spend:</strong> ${fmtAdminMoney(c.total_spent)}</div>
         </div>
         <h4 style="margin-bottom:10px;">Order History</h4>
         ${
@@ -756,7 +831,7 @@
                 </div>
                 <div style="display:flex; align-items:center; gap:10px;">
                   <span class="status-badge status-badge--${o.status}">${o.status}</span>
-                  <strong>$${o.total_amount.toFixed(2)}</strong>
+                  <strong>${fmtAdminMoney(o.total_amount)}</strong>
                 </div>
               </div>
             `

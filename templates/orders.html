@@ -86,7 +86,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function renderOrderModal(order) {
     modalTitle.textContent = order.order_number;
-    const steps = ["Pending", "Confirmed", "Processing", "Shipped", "Delivered"];
+    const steps = ["Pending", "Confirmed", "Processing", "Shipped", "Out for Delivery", "Delivered"];
     const activeIndex = steps.indexOf(order.status);
 
     let timelineHtml = "";
@@ -119,21 +119,22 @@ document.addEventListener("DOMContentLoaded", async () => {
               <img src="${window.VeloraUI.escapeHtml(item.product_image)}" alt="" style="width:48px; height:48px; border-radius:8px; object-fit:cover;">
               <div>
                 <div style="font-weight:600; font-size:0.92rem;">${window.VeloraUI.escapeHtml(item.product_name)}</div>
-                <div style="font-size:0.8rem; color:var(--muted);">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; Qty ${item.quantity} &times; $${item.price.toFixed(2)}</div>
+                <div style="font-size:0.8rem; color:var(--muted);">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; Qty ${item.quantity} &times; ${window.VeloraCurrency.format(item.price)}</div>
               </div>
             </div>
-            <strong>$${item.line_total.toFixed(2)}</strong>
+            <strong>${window.VeloraCurrency.format(item.line_total)}</strong>
           </div>
         `).join("")}
       </div>
-      <div class="summary-row"><span>Subtotal</span><span>$${order.subtotal_amount.toFixed(2)}</span></div>
-      <div class="summary-row"><span>Shipping</span><span>${order.shipping_cost === 0 ? "Free" : "$" + order.shipping_cost.toFixed(2)}</span></div>
-      ${order.discount_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Coupon</span><span>-$${order.discount_amount.toFixed(2)}</span></div>` : ""}
-      ${order.loyalty_discount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Loyalty Points</span><span>-$${order.loyalty_discount.toFixed(2)}</span></div>` : ""}
-      ${order.gift_card_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Gift Card</span><span>-$${order.gift_card_amount.toFixed(2)}</span></div>` : ""}
-      <div class="summary-row summary-row--total"><span>Total Paid</span><span>$${order.total_amount.toFixed(2)}</span></div>
+      <div class="summary-row"><span>Subtotal</span><span>${window.VeloraCurrency.format(order.subtotal_amount)}</span></div>
+      <div class="summary-row"><span>Shipping</span><span>${order.shipping_cost === 0 ? "Free" : window.VeloraCurrency.format(order.shipping_cost)}</span></div>
+      ${order.discount_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Coupon</span><span>-${window.VeloraCurrency.format(order.discount_amount)}</span></div>` : ""}
+      ${order.loyalty_discount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Loyalty Points</span><span>-${window.VeloraCurrency.format(order.loyalty_discount)}</span></div>` : ""}
+      ${order.gift_card_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Gift Card</span><span>-${window.VeloraCurrency.format(order.gift_card_amount)}</span></div>` : ""}
+      <div class="summary-row summary-row--total"><span>${order.payment_status === "Paid" || order.payment_status === "Demo Paid" ? "Total Paid" : "Order Total (" + window.VeloraUI.escapeHtml(order.payment_status || "Pending") + ")"}</span><span>${window.VeloraCurrency.format(order.total_amount)}</span></div>
+      ${order.razorpay_payment_id ? `<div style="font-size:0.78rem; color:var(--muted); margin-top:6px;">Razorpay Payment ID: <code>${window.VeloraUI.escapeHtml(order.razorpay_payment_id)}</code></div>` : ""}
       <div style="margin-top:16px; display:flex; gap:10px; justify-content:flex-end;">
-        <a href="/api/orders/${order.id}/invoice" class="btn btn--dark btn--sm">Download PDF Invoice</a>
+        ${["Paid", "Demo Paid", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--dark btn--sm">Download PDF Invoice</a>` : ""}
       </div>
     `;
     modal.classList.add("is-open");
@@ -160,9 +161,10 @@ document.addEventListener("DOMContentLoaded", async () => {
             <div style="font-family:Manrope,sans-serif; font-weight:800; font-size:1.05rem;">${window.VeloraUI.escapeHtml(order.order_number)}</div>
             <div style="font-size:0.82rem; color:var(--muted);">Placed ${formatDate(order.created_at)} &middot; ${order.item_count} item(s) &middot; +${order.loyalty_points_earned || 0} pts</div>
           </div>
-          <div style="display:flex; align-items:center; gap:14px;">
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            <span class="status-badge" style="background:var(--surface-subtle); color:var(--charcoal);">${window.VeloraUI.escapeHtml(order.payment_status || "Paid")}</span>
             <span class="status-badge status-badge--${order.status}">${order.status}</span>
-            <strong style="font-family:Manrope,sans-serif; font-size:1.1rem;">$${order.total_amount.toFixed(2)}</strong>
+            <strong style="font-family:Manrope,sans-serif; font-size:1.1rem;">${window.VeloraCurrency.format(order.total_amount)}</strong>
           </div>
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px;">
@@ -175,7 +177,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             `).join("")}
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:8px;">
-            <a href="/api/orders/${order.id}/invoice" class="btn btn--outline btn--sm">PDF Invoice</a>
+            ${["Paid", "Demo Paid", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--outline btn--sm">PDF Invoice</a>` : ""}
             <button type="button" class="btn btn--outline btn--sm js-view-order" data-order-id="${order.id}">Track Timeline</button>
             ${(order.status === "Pending" || order.status === "Confirmed") ? `<button type="button" class="btn btn--danger btn--sm js-cancel-order" data-order-id="${order.id}">Cancel Order</button>` : ""}
             ${(order.status === "Delivered" && (!order.return_requests || order.return_requests.length === 0)) ? `<button type="button" class="btn btn--accent btn--sm js-request-return" data-order-id="${order.id}">Return / Refund</button>` : ""}
@@ -250,6 +252,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   loadOrders();
+  window.addEventListener("velora:currency-changed", loadOrders);
 });
 </script>
 {% endblock %}

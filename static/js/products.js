@@ -7,32 +7,45 @@
     const emptyEl = document.getElementById("shopEmptyState");
     const countEl = document.getElementById("resultsCount");
     const paginationEl = document.getElementById("shopPagination");
+    const paginationTopEl = document.getElementById("shopPaginationTop");
+    const paginationSummaryEl = document.getElementById("shopPaginationSummary");
+    const paginationSummaryTopEl = document.getElementById("shopPaginationSummaryTop");
+    const catSidebarSearch = document.getElementById("categorySidebarSearch");
+    const brandSidebarSearch = document.getElementById("brandSidebarSearch");
     const searchInput = document.getElementById("shopSearchInput");
     const sortSelect = document.getElementById("sortSelect");
+    const perPageSelect = document.getElementById("perPageSelect");
+    const loadMoreBtn = document.getElementById("loadMoreCatalogBtn");
     const minPriceInput = document.getElementById("minPriceInput");
     const maxPriceInput = document.getElementById("maxPriceInput");
     const inStockCheckbox = document.getElementById("inStockCheckbox");
     const newArrivalCheckbox = document.getElementById("newArrivalCheckbox");
     const flashSaleCheckbox = document.getElementById("flashSaleCheckbox");
     const catButtons = document.querySelectorAll("#categoryFilterList .filter-chip");
+    const brandButtons = document.querySelectorAll("#brandFilterList .filter-chip");
+    const ratingButtons = document.querySelectorAll("#ratingFilterList .filter-chip");
 
     const params = new URLSearchParams(window.location.search);
+    const initialPerPage = params.get("per_page") === "all" ? "all" : (Number(params.get("per_page")) || 25);
     const state = {
       search: params.get("search") || "",
       category: params.get("category") || "",
       subcategory: params.get("subcategory") || "",
+      brand: params.get("brand") || "",
       min_price: params.get("min_price") || "",
       max_price: params.get("max_price") || "",
+      min_rating: params.get("min_rating") || "",
       sort: params.get("sort") || "newest",
       in_stock: params.get("in_stock") === "true",
       new_arrival: params.get("new_arrival") === "true",
       flash_sale: params.get("flash_sale") === "true",
       page: Number(params.get("page")) || 1,
-      per_page: 9,
+      per_page: initialPerPage,
     };
 
     searchInput.value = state.search;
     sortSelect.value = state.sort;
+    if (perPageSelect) perPageSelect.value = String(state.per_page);
     minPriceInput.value = state.min_price;
     maxPriceInput.value = state.max_price;
     inStockCheckbox.checked = state.in_stock;
@@ -42,6 +55,12 @@
       btn.classList.toggle(
         "is-active",
         (btn.dataset.category || "").toLowerCase() === state.category.toLowerCase()
+      );
+    });
+    brandButtons.forEach((btn) => {
+      btn.classList.toggle(
+        "is-active",
+        (btn.dataset.brand || "").toLowerCase() === state.brand.toLowerCase()
       );
     });
 
@@ -54,17 +73,24 @@
       });
     }
 
-    async function loadProducts() {
-      loadingEl.style.display = "grid";
-      gridEl.style.display = "none";
+    async function loadProducts(appendMode = false) {
+      if (!appendMode) {
+        loadingEl.style.display = "grid";
+        gridEl.style.display = "none";
+      }
       emptyEl.style.display = "none";
 
       const query = new URLSearchParams();
       if (state.search) query.set("search", state.search);
       if (state.category) query.set("category", state.category);
       if (state.subcategory) query.set("subcategory", state.subcategory);
+      if (state.brand) query.set("brand", state.brand);
       if (state.min_price) query.set("min_price", state.min_price);
       if (state.max_price) query.set("max_price", state.max_price);
+      if (state.min_price || state.max_price) {
+        query.set("price_currency", window.VeloraCurrency ? window.VeloraCurrency.getCurrency() : "INR");
+      }
+      if (state.min_rating) query.set("min_rating", state.min_rating);
       if (state.sort) query.set("sort", state.sort);
       if (state.in_stock) query.set("in_stock", "true");
       if (state.new_arrival) query.set("new_arrival", "true");
@@ -80,20 +106,48 @@
         loadingEl.style.display = "none";
 
         const products = data.products || [];
-        const pg = data.pagination || { page: 1, pages: 1, total: 0 };
-        countEl.textContent = `${pg.total} product${pg.total === 1 ? "" : "s"} found`;
+        const pg = data.pagination || { page: 1, pages: 1, total: 0, per_page: 25 };
+        const total = data.total_products ?? pg.total ?? 0;
+        const totalPages = data.total_pages ?? pg.pages ?? 1;
+        const curPage = data.current_page ?? pg.page ?? 1;
+        const perPage = data.per_page ?? pg.per_page ?? 25;
 
-        if (products.length === 0) {
+        countEl.textContent = `${total} product${total === 1 ? "" : "s"} found`;
+
+        if (products.length === 0 && !appendMode) {
           emptyEl.style.display = "block";
           paginationEl.innerHTML = "";
+          if (paginationTopEl) paginationTopEl.innerHTML = "";
+          if (paginationSummaryEl) paginationSummaryEl.textContent = "";
+          if (paginationSummaryTopEl) paginationSummaryTopEl.textContent = "";
+          if (loadMoreBtn) loadMoreBtn.style.display = "none";
           return;
         }
 
+        const startIdx = appendMode ? 1 : (curPage - 1) * perPage + 1;
+        const renderedSoFar = appendMode ? (curPage - 1) * perPage + products.length : Math.min(total, startIdx + products.length - 1);
+        const summaryMsg = `Showing ${startIdx}\u2013${renderedSoFar} of ${total} products (Page ${curPage} of ${totalPages})`;
+        if (paginationSummaryEl) paginationSummaryEl.textContent = summaryMsg;
+        if (paginationSummaryTopEl) paginationSummaryTopEl.textContent = summaryMsg;
+
         gridEl.style.display = "grid";
-        gridEl.innerHTML = products.map((p) => window.VeloraUI.renderProductCard(p)).join("");
+        const htmlCards = products.map((p) => window.VeloraUI.renderProductCard(p)).join("");
+        if (appendMode) {
+          gridEl.insertAdjacentHTML("beforeend", htmlCards);
+        } else {
+          gridEl.innerHTML = htmlCards;
+        }
         window.VeloraUI.syncWishlistUI();
         window.VeloraUI.syncCompareUI();
-        renderPagination(pg);
+        renderPagination({
+          page: curPage,
+          pages: totalPages,
+          has_prev: curPage > 1,
+          has_next: curPage < totalPages,
+        });
+        if (loadMoreBtn) {
+          loadMoreBtn.style.display = curPage < totalPages ? "inline-flex" : "none";
+        }
       } catch {
         loadingEl.style.display = "none";
         window.VeloraUI.toast("Unable to load catalogue.", "error");
@@ -103,37 +157,134 @@
     function renderPagination(pg) {
       if (pg.pages <= 1) {
         paginationEl.innerHTML = "";
+        if (paginationTopEl) paginationTopEl.innerHTML = "";
         return;
       }
-      let html = `<button type="button" class="btn btn--outline btn--sm" data-page="${pg.page - 1}" ${!pg.has_prev ? "disabled" : ""}>Previous</button>`;
-      for (let i = 1; i <= pg.pages; i++) {
-        html += `<button type="button" class="btn btn--sm ${i === pg.page ? "btn--primary" : "btn--outline"}" data-page="${i}">${i}</button>`;
+
+      const current = pg.page;
+      const totalPages = pg.pages;
+      const parts = [];
+
+      parts.push(`<button type="button" class="btn btn--outline btn--sm" data-page="1" ${!pg.has_prev ? "disabled" : ""}>First</button>`);
+      parts.push(`<button type="button" class="btn btn--outline btn--sm" data-page="${current - 1}" ${!pg.has_prev ? "disabled" : ""}>Previous</button>`);
+
+      const windowSet = new Set([1, totalPages]);
+      for (let i = Math.max(1, current - 2); i <= Math.min(totalPages, current + 2); i++) {
+        windowSet.add(i);
       }
-      html += `<button type="button" class="btn btn--outline btn--sm" data-page="${pg.page + 1}" ${!pg.has_next ? "disabled" : ""}>Next</button>`;
+      const sortedPages = Array.from(windowSet).sort((a, b) => a - b);
+
+      let prevNum = 0;
+      for (const num of sortedPages) {
+        if (prevNum && num - prevNum > 1) {
+          parts.push(`<span class="pagination-ellipsis">&hellip;</span>`);
+        }
+        parts.push(
+          `<button type="button" class="btn btn--sm ${num === current ? "btn--primary" : "btn--outline"}" data-page="${num}" ${num === current ? 'aria-current="page"' : ""}>${num}</button>`
+        );
+        prevNum = num;
+      }
+
+      parts.push(`<button type="button" class="btn btn--outline btn--sm" data-page="${current + 1}" ${!pg.has_next ? "disabled" : ""}>Next</button>`);
+      parts.push(`<button type="button" class="btn btn--outline btn--sm" data-page="${totalPages}" ${!pg.has_next ? "disabled" : ""}>Last</button>`);
+      const html = parts.join("");
       paginationEl.innerHTML = html;
+      if (paginationTopEl) paginationTopEl.innerHTML = html;
+    }
+
+    if (catSidebarSearch) {
+      catSidebarSearch.addEventListener("input", () => {
+        const q = catSidebarSearch.value.trim().toLowerCase();
+        catButtons.forEach((btn) => {
+          const catName = (btn.dataset.category || "All Categories").toLowerCase();
+          btn.style.display = !q || catName === "" || catName.includes(q) ? "flex" : "none";
+        });
+      });
+    }
+
+    if (brandSidebarSearch) {
+      brandSidebarSearch.addEventListener("input", () => {
+        const q = brandSidebarSearch.value.trim().toLowerCase();
+        brandButtons.forEach((btn) => {
+          const bName = (btn.dataset.brand || "All Brands").toLowerCase();
+          btn.style.display = !q || btn.dataset.brand === "" || bName.includes(q) ? "flex" : "none";
+        });
+      });
     }
 
     function resetAllFilters() {
       state.search = "";
       state.category = "";
       state.subcategory = "";
+      state.brand = "";
       state.min_price = "";
       state.max_price = "";
+      state.min_rating = "";
       state.sort = "newest";
       state.in_stock = false;
       state.new_arrival = false;
       state.flash_sale = false;
       state.page = 1;
+      state.per_page = 25;
 
       searchInput.value = "";
       sortSelect.value = "newest";
+      if (perPageSelect) perPageSelect.value = "25";
       minPriceInput.value = "";
       maxPriceInput.value = "";
       inStockCheckbox.checked = false;
       newArrivalCheckbox.checked = false;
       if (flashSaleCheckbox) flashSaleCheckbox.checked = false;
       catButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.category === ""));
+      brandButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.brand === ""));
+      ratingButtons.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.rating === ""));
       loadProducts();
+    }
+
+    ratingButtons.forEach((btn) => {
+      btn.classList.toggle("is-active", (btn.dataset.rating || "") === state.min_rating);
+      btn.addEventListener("click", () => {
+        ratingButtons.forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        state.min_rating = btn.dataset.rating || "";
+        state.page = 1;
+        loadProducts();
+      });
+    });
+
+    document.querySelectorAll(".js-empty-suggest-cat").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        resetAllFilters();
+        const cat = btn.dataset.category || "";
+        state.category = cat;
+        catButtons.forEach((b) => b.classList.toggle("is-active", (b.dataset.category || "") === cat));
+        loadProducts();
+      });
+    });
+
+    brandButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        brandButtons.forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        state.brand = btn.dataset.brand || "";
+        state.page = 1;
+        loadProducts();
+      });
+    });
+
+    if (perPageSelect) {
+      perPageSelect.addEventListener("change", () => {
+        state.per_page = perPageSelect.value === "all" ? "all" : Number(perPageSelect.value);
+        state.page = 1;
+        loadProducts();
+      });
+    }
+
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener("click", () => {
+        state.page += 1;
+        loadProducts(true);
+      });
     }
 
     catButtons.forEach((btn) => {
@@ -150,6 +301,9 @@
     document.getElementById("shopSearchForm").addEventListener("submit", (e) => {
       e.preventDefault();
       state.search = searchInput.value.trim();
+      if (state.search && window.VeloraUI.saveRecentSearch) {
+        window.VeloraUI.saveRecentSearch(state.search);
+      }
       state.page = 1;
       loadProducts();
     });
@@ -190,12 +344,22 @@
     document.getElementById("resetFiltersBtn").addEventListener("click", resetAllFilters);
     document.getElementById("emptyResetBtn").addEventListener("click", resetAllFilters);
 
-    paginationEl.addEventListener("click", (e) => {
+    function handlePaginationClick(e) {
       const btn = e.target.closest("[data-page]");
       if (!btn || btn.disabled) return;
       state.page = Number(btn.dataset.page);
       loadProducts();
       window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    paginationEl.addEventListener("click", handlePaginationClick);
+    if (paginationTopEl) paginationTopEl.addEventListener("click", handlePaginationClick);
+
+    window.addEventListener("velora:currency-changed", () => {
+      if (state.min_price || state.max_price) {
+        loadProducts();
+      } else if (window.VeloraCurrency) {
+        window.VeloraCurrency.refreshAllDomPrices();
+      }
     });
 
     loadProducts();

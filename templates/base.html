@@ -3,11 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}VELORA — Discover More. Shop Better.{% endblock %}</title>
   <meta name="description" content="VELORA — Warm, curated shopping across electronics, fashion, home living, accessories, and botanical beauty.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%23FF7657'/%3E%3Cpath d='M14 18 L24 34 L34 18' fill='none' stroke='%23FFF9F2' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   {% block extra_css %}{% endblock %}
 </head>
@@ -17,9 +19,11 @@
   data-user-name="{{ current_user.name if current_user else '' }}"
   data-user-email="{{ current_user.email if current_user else '' }}"
   data-loyalty-points="{{ current_user.loyalty_points if current_user else 0 }}"
+  data-currency="{{ active_currency or 'INR' }}"
+  data-fx-usd="{{ fx_rate_usd or 0.011 }}"
 >
   <div class="announcement-bar">
-    Use code <strong>VELORA10</strong> for 10% off &middot; Free express delivery above <strong>$150</strong> &middot; <a href="{{ url_for('features.gift_cards_page') }}" style="text-decoration:underline;">Shop Gift Cards</a>
+    Use code <strong>VELORA10</strong> for 10% off &middot; Free express delivery above <strong class="js-price" data-inr="999">{{ format_price(999) }}</strong> &middot; <a href="{{ url_for('features.gift_cards_page') }}" style="text-decoration:underline;">Shop Gift Cards</a>
   </div>
 
   <header class="site-header">
@@ -72,15 +76,14 @@
               {% endfor %}
               <div class="mega-menu__promo">
                 <div>
-                  <span class="pill pill--flash" style="margin-bottom:8px;">More Departments</span>
-                  {% for cat in nav_categories[3:] %}
-                  <a href="{{ url_for('products.shop_page', category=cat.name) }}" class="mega-menu__col-title" style="margin-top:6px;">{{ cat.name }}</a>
-                  {% for sub in cat.get_subcategories() %}
-                  <a href="{{ url_for('products.shop_page', category=cat.name, subcategory=sub) }}" class="mega-menu__sub">{{ sub }}</a>
-                  {% endfor %}
-                  {% endfor %}
+                  <span class="pill pill--flash" style="margin-bottom:8px;">All {{ nav_categories|length }} Departments</span>
+                  <div style="max-height:190px; overflow-y:auto; padding-right:4px;">
+                    {% for cat in nav_categories[3:] %}
+                    <a href="{{ url_for('products.shop_page', category=cat.name) }}" class="mega-menu__sub" style="font-weight:600; color:var(--charcoal);">{{ cat.name }}</a>
+                    {% endfor %}
+                  </div>
                 </div>
-                <a href="{{ url_for('products.shop_page', flash_sale='true') }}" class="btn btn--primary btn--sm" style="margin-top:12px;">Flash Deals</a>
+                <a href="{{ url_for('products.shop_page') }}" class="btn btn--primary btn--sm" style="margin-top:12px;">Browse All {{ nav_categories|length }} Categories</a>
               </div>
             </div>
           </li>
@@ -96,6 +99,12 @@
         </ul>
 
         <div class="nav-actions">
+          <div class="currency-switcher" title="Switch currency (Live INR/USD exchange rate)">
+            <select id="currencySelect" class="currency-select" aria-label="Select display currency">
+              <option value="INR" {% if active_currency != 'USD' %}selected{% endif %}>INR (&#8377;)</option>
+              <option value="USD" {% if active_currency == 'USD' %}selected{% endif %}>USD ($)</option>
+            </select>
+          </div>
           <button type="button" class="icon-btn" id="searchToggleBtn" aria-label="Search products">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </button>
@@ -170,18 +179,36 @@
       </nav>
     </div>
 
-    <div class="search-drawer" id="searchDrawer">
+    <div class="search-drawer search-drawer--desktop" id="searchDrawer">
       <div class="container">
-        <form action="{{ url_for('products.shop_page') }}" method="GET" class="search-drawer__form">
-          <div class="search-input-wrap">
-            <input type="search" name="search" id="globalSearchInput" class="input" style="padding-right:48px;" placeholder="Search headphones, leather totes, lighting, skincare..." autocomplete="off" aria-label="Search VELORA catalogue">
-            <button type="button" class="voice-btn" id="voiceSearchBtn" title="Voice Search" aria-label="Voice product search">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+        <div class="header-search-pin-row">
+          <div class="header-pin-wrap" id="headerPinWrap">
+            <button type="button" class="pin-pill" id="headerPinBtn" aria-expanded="false" aria-controls="headerPinPopover" title="Set delivery PIN code">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              <span class="pin-pill__text" id="headerPinLabel">{{ ('Deliver to ' + delivery_pincode) if delivery_pincode else 'Set Delivery PIN' }}</span>
             </button>
-            <div class="autocomplete-dropdown" id="searchAutocomplete"></div>
+            <div class="pin-popover" id="headerPinPopover" role="dialog" aria-label="Choose delivery PIN code">
+              <form id="headerPinForm" style="display:grid; gap:8px;" novalidate>
+                <label class="form-label" for="headerPinInput" style="margin:0; font-size:0.8rem;">Enter your 6-digit PIN code</label>
+                <div style="display:flex; gap:6px;">
+                  <input type="text" id="headerPinInput" class="input" maxlength="10" value="{{ delivery_pincode }}" placeholder="e.g. 560001" style="padding:7px 10px; font-size:0.86rem;">
+                  <button type="submit" class="btn btn--primary btn--sm">Save</button>
+                </div>
+                <div id="headerPinError" style="font-size:0.78rem; color:var(--danger); display:none;"></div>
+              </form>
+            </div>
           </div>
-          <button type="submit" class="btn btn--primary">Search</button>
-        </form>
+          <form action="{{ url_for('products.shop_page') }}" method="GET" class="search-drawer__form" id="globalSearchForm" style="flex:1;">
+            <div class="search-input-wrap">
+              <input type="search" name="search" id="globalSearchInput" class="input" style="padding-right:48px;" placeholder="Search {{ nav_categories|length }} departments, brands, specs, or product names..." autocomplete="off" aria-label="Search VELORA catalogue">
+              <button type="button" class="voice-btn" id="voiceSearchBtn" title="Voice Search" aria-label="Voice product search">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              </button>
+              <div class="autocomplete-dropdown" id="searchAutocomplete"></div>
+            </div>
+            <button type="submit" class="btn btn--primary">Search</button>
+          </form>
+        </div>
       </div>
     </div>
 
@@ -195,7 +222,7 @@
         <li><a href="{{ url_for('features.support_page') }}" class="mobile-nav__link">Support &amp; FAQ</a></li>
         <li><a href="{{ url_for('products.about_page') }}" class="mobile-nav__link">About VELORA</a></li>
         {% if current_user %}
-        <li><a href="{{ url_for('features.account_page') }}" class="mobile-nav__link">My Account</a></li>
+        <li><a href="{{ url_for('features.account_page') }}" class="mobile-nav__link">My Account &amp; Notifications</a></li>
         <li><a href="{{ url_for('orders.orders_page') }}" class="mobile-nav__link">My Orders</a></li>
         {% if current_user.role == 'admin' %}
         <li><a href="{{ url_for('admin.dashboard_page') }}" class="mobile-nav__link">Admin Dashboard</a></li>
@@ -280,6 +307,20 @@
         <button type="button" class="icon-btn" id="wishlistCloseBtn" aria-label="Close wishlist">&times;</button>
       </div>
       <div class="drawer-body" id="wishlistDrawerBody"></div>
+    </div>
+  </div>
+
+  <!-- Product Quick View Modal -->
+  <div class="modal-backdrop" id="quickViewModal" aria-hidden="true">
+    <div class="modal-dialog" style="max-width:780px;">
+      <div class="modal-header">
+        <div>
+          <span class="section__eyebrow" id="qvBrandCat" style="margin-bottom:2px;">Brand &middot; Category</span>
+          <h3 id="qvTitle" style="font-size:1.25rem;">Quick View</h3>
+        </div>
+        <button type="button" class="icon-btn" id="closeQuickViewBtn" aria-label="Close quick view">&times;</button>
+      </div>
+      <div id="quickViewBody">Loading product...</div>
     </div>
   </div>
 

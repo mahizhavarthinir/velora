@@ -1,0 +1,209 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Payments &amp; Refunds — VELORA Admin{% endblock %}
+{% block page_heading %}Razorpay &amp; Payment Transactions{% endblock %}
+
+{% block admin_content %}
+<div id="paymentReadinessBanner" style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:20px; font-size:0.86rem;">
+  Checking Razorpay gateway configuration...
+</div>
+
+<div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+  <input id="paySearchInput" type="search" class="input" placeholder="Search order #, customer, rzp_order, rzp_pay..." style="width:280px;" />
+  <select id="payStatusFilter" class="select" style="width:190px;">
+    <option value="">All Payment Statuses</option>
+    <option value="captured">Captured (Verified)</option>
+    <option value="demo_paid">Demo Paid</option>
+    <option value="created">Awaiting Payment</option>
+    <option value="failed">Failed</option>
+    <option value="cancelled">Cancelled</option>
+    <option value="refunded">Refunded</option>
+  </select>
+  <select id="payGatewayFilter" class="select" style="width:170px;">
+    <option value="">All Gateways</option>
+    <option value="razorpay">Razorpay</option>
+    <option value="demo">Demo Checkout</option>
+  </select>
+</div>
+
+<div class="table-card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Order &amp; Customer</th>
+          <th>Gateway / Method</th>
+          <th>Razorpay IDs</th>
+          <th>Amount (INR)</th>
+          <th>Status &amp; Signature</th>
+          <th>Refund Info</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="adminPaymentsBody">
+        <tr><td colspan="7" style="color:var(--muted);">Loading payment transactions...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const tbody = document.getElementById("adminPaymentsBody");
+  const banner = document.getElementById("paymentReadinessBanner");
+  const searchInput = document.getElementById("paySearchInput");
+  const stFilter = document.getElementById("payStatusFilter");
+  const gwFilter = document.getElementById("payGatewayFilter");
+
+  function statusPill(status) {
+    if (status === "captured" || status === "demo_paid") return "pill--success";
+    if (status === "failed" || status === "cancelled") return "pill--oos";
+    if (status === "refunded") return "pill--new";
+    return "pill--flash";
+  }
+
+  function formatInr(amount) {
+    return "&#8377;" + Number(amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  async function loadPayments() {
+    const q = new URLSearchParams();
+    if (stFilter.value) q.set("status", stFilter.value);
+    if (gwFilter.value) q.set("gateway", gwFilter.value);
+    if (searchInput.value.trim()) q.set("search", searchInput.value.trim());
+
+    const res = await fetch(`/api/admin/payments?${q.toString()}`);
+    const data = await res.json();
+    const r = data.readiness || {};
+
+    banner.innerHTML = `
+      <div><strong>Razorpay Gateway Status:</strong>
+        Mode=<code>${window.VeloraUI.escapeHtml(r.mode || "development")}</code> &middot;
+        Key Status: <strong>${r.configured ? (r.key_type === "live" ? "Live Configured" : "Test Mode Configured") : "Missing Key ID/Secret"}</strong> &middot;
+        Webhook Secret: <strong>${r.webhook_secret_configured ? "Configured" : "Missing"}</strong> &middot;
+        Demo Checkout: <strong>${r.allow_demo_checkout ? "Enabled (Development Only)" : "Disabled (Production)"}</strong>
+      </div>
+      <div style="margin-top:4px; color:var(--muted);">
+        ${r.configured
+          ? "Razorpay Checkout & HMAC-SHA256 server verification are ready. Never store or expose RAZORPAY_KEY_SECRET in frontend assets."
+          : "Configure RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET in .env to enable Razorpay Checkout."}
+      </div>
+    `;
+
+    const rows = data.transactions || [];
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">No matching payment transactions found.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows.map(tx => {
+      const canRefund = tx.status === "captured" || tx.status === "demo_paid";
+      return `
+        <tr>
+          <td>
+            <strong>${window.VeloraUI.escapeHtml(tx.order_number || ("#" + tx.order_id))}</strong>
+            <div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(tx.customer_name || "")} (${window.VeloraUI.escapeHtml(tx.customer_email || "")})</div>
+            <div style="font-size:0.72rem; color:var(--muted);">${tx.created_at ? new Date(tx.created_at).toLocaleString() : ""}</div>
+          </td>
+          <td>
+            <strong>${window.VeloraUI.escapeHtml(tx.gateway.toUpperCase())}</strong>
+            <div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(tx.method || "Standard")}</div>
+          </td>
+          <td style="font-size:0.76rem; font-family:monospace;">
+            ${tx.razorpay_order_id ? `<div>Ord: ${window.VeloraUI.escapeHtml(tx.razorpay_order_id)}</div>` : ""}
+            ${tx.razorpay_payment_id ? `<div>Pay: ${window.VeloraUI.escapeHtml(tx.razorpay_payment_id)}</div>` : ""}
+            ${!tx.razorpay_order_id && !tx.razorpay_payment_id ? '<span style="color:var(--muted);">Local Demo Tx</span>' : ""}
+          </td>
+          <td>
+            <strong>${formatInr(tx.amount)}</strong>
+            <div style="font-size:0.75rem; color:var(--muted);">${tx.amount_paise} paise &middot; ${window.VeloraUI.escapeHtml(tx.currency || "INR")}</div>
+          </td>
+          <td>
+            <span class="pill ${statusPill(tx.status)}">${window.VeloraUI.escapeHtml(tx.status)}</span>
+            <div style="font-size:0.74rem; color:${tx.signature_verified ? "var(--success)" : "var(--muted)"}; margin-top:4px;">
+              ${tx.signature_verified ? "&#10003; HMAC Verified" : "Unverified / Local"}
+            </div>
+            ${tx.failure_reason ? `<div style="font-size:0.72rem; color:#B91C1C; margin-top:2px;">${window.VeloraUI.escapeHtml(tx.failure_reason)}</div>` : ""}
+          </td>
+          <td style="font-size:0.78rem;">
+            ${tx.refund_id ? `<div><strong>${window.VeloraUI.escapeHtml(tx.refund_id)}</strong></div>` : ""}
+            ${tx.refund_amount > 0 ? `<div style="color:var(--muted);">Refunded: ${formatInr(tx.refund_amount)}</div>` : '<span style="color:var(--muted);">No refund</span>'}
+          </td>
+          <td>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${canRefund
+                ? `<button class="btn btn--secondary btn--sm refund-pay-btn" data-id="${tx.id}" data-amount="${tx.amount}">Issue Full Refund</button>`
+                : ""}
+              ${(tx.gateway === "razorpay" && tx.razorpay_order_id && ["created", "authorized", "failed"].includes(tx.status))
+                ? `<button class="btn btn--outline btn--sm reconcile-pay-btn" data-id="${tx.id}">Reconcile</button>`
+                : ""}
+              ${(!canRefund && !(tx.gateway === "razorpay" && tx.razorpay_order_id && ["created", "authorized", "failed"].includes(tx.status)))
+                ? '<span style="font-size:0.78rem; color:var(--muted);">-</span>'
+                : ""}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    tbody.querySelectorAll(".reconcile-pay-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+        try {
+          const rRes = await fetch(`/api/admin/payments/${btn.dataset.id}/reconcile`, { method: "POST" });
+          const rData = await rRes.json();
+          if (!rRes.ok) {
+            window.VeloraUI.showToast(rData.error || "Reconciliation failed", "error");
+          } else {
+            window.VeloraUI.showToast(
+              rData.reconciled ? `Reconciled payment status: ${rData.status}` : `Status unchanged (${rData.status})`,
+              rData.reconciled ? "success" : "default"
+            );
+            await loadPayments();
+          }
+        } catch {
+          window.VeloraUI.showToast("Network error during reconciliation.", "error");
+        }
+      });
+    });
+
+    tbody.querySelectorAll(".refund-pay-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const txId = btn.dataset.id;
+        const amt = btn.dataset.amount;
+        if (!confirm(`Issue full refund of INR ${amt} for this transaction?`)) return;
+        btn.disabled = true;
+        btn.textContent = "Processing...";
+        try {
+          const rRes = await fetch(`/api/admin/payments/${txId}/refund`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: "Admin dashboard full refund" }),
+          });
+          const rData = await rRes.json();
+          if (!rRes.ok) {
+            window.VeloraUI.showToast(rData.error || "Refund failed", "error");
+          } else {
+            window.VeloraUI.showToast("Refund processed and inventory/notification updated.", "success");
+            await loadPayments();
+          }
+        } catch {
+          window.VeloraUI.showToast("Network error during refund.", "error");
+        }
+      });
+    });
+  }
+
+  let debounce;
+  searchInput.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(loadPayments, 250);
+  });
+  stFilter.addEventListener("change", loadPayments);
+  gwFilter.addEventListener("change", loadPayments);
+  loadPayments();
+});
+</script>
+{% endblock %}

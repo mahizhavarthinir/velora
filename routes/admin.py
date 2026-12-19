@@ -6,11 +6,20 @@ from decimal import Decimal
 from flask import Blueprint, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
-from models.extras import Coupon, Notification, ReturnRequest, Review
-from models.order import ORDER_STATUSES, Order, OrderItem
-from models.product import Category, Product
+from models.extras import AuditLog, Coupon, Notification, ReturnRequest, Review, SmsLog
+from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction
+from models.product import Brand, Category, Product, ProductImage, ProductVariant
 from models.user import User
-from services.auth_service import admin_required
+from services.auth_service import admin_required, get_current_user
+from services.order_service import OrderError
+from services.otp_service import notify_order_sms_event
+from services.razorpay_service import (
+    get_razorpay_config,
+    reconcile_razorpay_transaction,
+    refund_razorpay_payment,
+)
+from services.security_service import record_audit_log, validate_image_upload
+from services.sms_service import EVENT_DLT_CONFIG_MAP, get_dlt_template_id, retry_failed_sms_log
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -69,6 +78,18 @@ def reviews_page():
 @admin_required
 def returns_page():
     return render_template("admin/returns.html", active_tab="returns")
+
+
+@admin_bp.route("/admin/sms-logs")
+@admin_required
+def sms_logs_page():
+    return render_template("admin/sms_logs.html", active_tab="sms_logs")
+
+
+@admin_bp.route("/admin/payments")
+@admin_required
+def payments_page():
+    return render_template("admin/payments.html", active_tab="payments")
 
 
 @admin_bp.route("/api/admin/stats", methods=["GET"])
@@ -243,12 +264,36 @@ def api_admin_customers():
     ), 200
 
 
-@admin_bp.route("/api/admin/customers/<int:user_id>", methods=["GET"])
+@admin_bp.route("/api/admin/customers/<int:user_id>", methods=["GET", "PUT"])
 @admin_required
 def api_admin_customer_detail(user_id: int):
     customer = db.session.get(User, user_id)
     if not customer:
         return jsonify({"error": "Customer not found."}), 404
+
+    if request.method == "PUT":
+        current_admin = get_current_user()
+        data = request.get_json(silent=True) or {}
+        if current_admin and current_admin.id == customer.id:
+            if data.get("is_active") is False or (data.get("role") and data.get("role") != "admin"):
+                return jsonify({"error": "You cannot deactivate or demote your own admin session."}), 400
+        if "is_active" in data:
+            customer.is_active = bool(data.get("is_active"))
+        if "role" in data:
+            role_val = str(data.get("role") or "").strip().lower()
+            if role_val not in ("customer", "admin"):
+                return jsonify({"error": "Invalid role. Must be customer or admin."}), 400
+            customer.role = role_val
+        db.session.commit()
+        record_audit_log(
+            action="customer_updated",
+            target_type="user",
+            target_id=customer.id,
+            details=f"is_active={customer.is_active}, role={customer.role}",
+            actor_user=current_admin,
+        )
+        return jsonify({"message": "Customer permissions updated.", "customer": customer.to_dict(include_stats=True)}), 200
+
     return jsonify(
         {
             "customer": customer.to_dict(include_stats=True),
@@ -439,7 +484,145 @@ def api_admin_update_return(return_id: int):
         )
     )
     db.session.commit()
+    if rr.order:
+        notify_order_sms_event(
+            rr.order,
+            "refund_update",
+            extra_note=f"{rr.request_type} request status updated to {new_status}.",
+        )
     return jsonify({"message": "Return request updated.", "return_request": rr.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/sms-logs", methods=["GET"])
+@admin_required
+def api_admin_sms_logs():
+    event_filter = (request.args.get("event_type") or "").strip()
+    status_filter = (request.args.get("status") or "").strip()
+    q = SmsLog.query
+    if event_filter:
+        q = q.filter(SmsLog.event_type == event_filter)
+    if status_filter:
+        q = q.filter(SmsLog.status == status_filter)
+    logs = q.order_by(SmsLog.created_at.desc()).limit(150).all()
+
+    provider = (current_app.config.get("SMS_PROVIDER") or "development").lower()
+    readiness = {
+        "provider": provider,
+        "auth_key_configured": bool(current_app.config.get("MSG91_AUTH_KEY")),
+        "pe_id_configured": bool(current_app.config.get("MSG91_DLT_PE_ID")),
+        "sender_id": current_app.config.get("MSG91_SENDER_ID", "VELORA"),
+        "webhook_secret_configured": bool(current_app.config.get("MSG91_WEBHOOK_SECRET")),
+        "templates_configured": {
+            ev: bool(get_dlt_template_id(ev)) for ev in EVENT_DLT_CONFIG_MAP
+        },
+    }
+    readiness["production_ready"] = (
+        provider == "msg91"
+        and readiness["auth_key_configured"]
+        and readiness["pe_id_configured"]
+        and readiness["webhook_secret_configured"]
+        and all(readiness["templates_configured"].values())
+    )
+    return jsonify({"logs": [row.to_dict() for row in logs], "readiness": readiness}), 200
+
+
+@admin_bp.route("/api/admin/sms-logs/<int:log_id>/retry", methods=["POST"])
+@admin_required
+def api_admin_retry_sms(log_id: int):
+    try:
+        updated = retry_failed_sms_log(log_id)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+    return jsonify({"message": "Retry attempted.", "log": updated}), 200
+
+
+@admin_bp.route("/api/admin/payments", methods=["GET"])
+@admin_required
+def api_admin_payments():
+    status = (request.args.get("status") or "").strip().lower()
+    gateway = (request.args.get("gateway") or "").strip().lower()
+    search = (request.args.get("search") or "").strip().lower()
+
+    query = PaymentTransaction.query
+    if status:
+        query = query.filter(PaymentTransaction.status == status)
+    if gateway:
+        query = query.filter(PaymentTransaction.gateway == gateway)
+    txs = query.order_by(PaymentTransaction.created_at.desc()).limit(250).all()
+
+    results = []
+    for tx in txs:
+        item = tx.to_dict()
+        order = db.session.get(Order, tx.order_id) if tx.order_id else None
+        customer = db.session.get(User, tx.user_id) if tx.user_id else None
+        item["order_number"] = order.order_number if order else ""
+        item["order_status"] = order.status if order else ""
+        item["customer_name"] = customer.name if customer else ""
+        item["customer_email"] = customer.email if customer else ""
+        if search:
+            hay = " ".join([
+                item["order_number"],
+                item["customer_name"],
+                item["customer_email"],
+                item.get("razorpay_order_id") or "",
+                item.get("razorpay_payment_id") or "",
+                item.get("refund_id") or "",
+            ]).lower()
+            if search not in hay:
+                continue
+        results.append(item)
+
+    return jsonify(
+        {
+            "transactions": results,
+            "readiness": get_razorpay_config(),
+        }
+    ), 200
+
+
+@admin_bp.route("/api/admin/payments/<int:tx_id>/refund", methods=["POST"])
+@admin_required
+def api_admin_refund_payment(tx_id: int):
+    data = request.get_json(silent=True) or {}
+    amount_val = data.get("amount")
+    amount_rupees = None
+    if amount_val not in (None, ""):
+        try:
+            amount_rupees = float(amount_val)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid refund amount."}), 400
+    reason = (data.get("reason") or "Admin initiated refund").strip()
+
+    try:
+        result = refund_razorpay_payment(tx_id, amount_rupees=amount_rupees, reason=reason)
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    return jsonify({"message": "Refund processed.", **result}), 200
+
+
+@admin_bp.route("/api/admin/payments/<int:tx_id>/reconcile", methods=["POST"])
+@admin_required
+def api_admin_reconcile_payment(tx_id: int):
+    try:
+        result = reconcile_razorpay_transaction(tx_id)
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+    record_audit_log(
+        action="payment_reconcile",
+        target_type="payment_transaction",
+        target_id=tx_id,
+        details=f"reconciled={result.get('reconciled')} status={result.get('status')}",
+        actor_user=get_current_user(),
+    )
+    return jsonify(result), 200
+
+
+@admin_bp.route("/api/admin/audit-logs", methods=["GET"])
+@admin_required
+def api_admin_audit_logs():
+    rows = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(200).all()
+    return jsonify({"audit_logs": [r.to_dict() for r in rows]}), 200
 
 
 @admin_bp.route("/api/admin/upload", methods=["POST"])
@@ -460,6 +643,10 @@ def api_admin_upload_image():
             400,
         )
 
+    ok_img, err_msg, raw_bytes = validate_image_upload(file)
+    if not ok_img:
+        return jsonify({"error": err_msg}), 400
+
     safe_name = secure_filename(file.filename)
     ext = safe_name.rsplit(".", 1)[1].lower()
     unique_name = f"prod-{uuid.uuid4().hex[:10]}.{ext}"
@@ -467,6 +654,14 @@ def api_admin_upload_image():
     upload_dir = current_app.config["UPLOAD_FOLDER"]
     os.makedirs(upload_dir, exist_ok=True)
     save_path = os.path.join(upload_dir, unique_name)
-    file.save(save_path)
+    with open(save_path, "wb") as out_f:
+        out_f.write(raw_bytes)
 
+    record_audit_log(
+        action="upload_product_image",
+        target_type="media",
+        target_id=unique_name,
+        details=f"size={len(raw_bytes)}",
+        actor_user=get_current_user(),
+    )
     return jsonify({"image_url": f"/static/images/uploads/{unique_name}"}), 201

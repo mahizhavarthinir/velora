@@ -45,10 +45,45 @@ class Config:
     MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # 5 MB
     ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
 
-    # Commerce Rules
-    FREE_SHIPPING_THRESHOLD = 150.00
-    STANDARD_SHIPPING_FEE = 12.00
-    DEFAULT_PAGE_SIZE = 8
+    # Commerce Rules (Base Currency: INR)
+    FREE_SHIPPING_THRESHOLD = 999.00
+    STANDARD_SHIPPING_FEE = 79.00
+    DEFAULT_PAGE_SIZE = 25
+
+    # SMS / OTP & Indian TRAI DLT Configuration
+    SMS_PROVIDER = os.getenv("SMS_PROVIDER", "development").strip().lower()
+    SMS_MODE = os.getenv("SMS_MODE", "development").strip().lower()
+    MSG91_AUTH_KEY = os.getenv("MSG91_AUTH_KEY", "").strip()
+    MSG91_SENDER_ID = os.getenv("MSG91_SENDER_ID", "VELORA").strip()
+    MSG91_DLT_PE_ID = (os.getenv("MSG91_DLT_PE_ID") or os.getenv("SMS_ENTITY_ID", "")).strip()
+    SMS_ENTITY_ID = MSG91_DLT_PE_ID
+    MSG91_WEBHOOK_SECRET = os.getenv("MSG91_WEBHOOK_SECRET", "").strip()
+    # Per-event TRAI DLT Template IDs
+    MSG91_DLT_TE_ID_OTP_REGISTER = (os.getenv("MSG91_DLT_TE_ID_OTP_REGISTER") or os.getenv("MSG91_DLT_TE_ID_OTP", "")).strip()
+    MSG91_DLT_TE_ID_OTP_LOGIN = (os.getenv("MSG91_DLT_TE_ID_OTP_LOGIN") or os.getenv("MSG91_DLT_TE_ID_OTP", "")).strip()
+    MSG91_DLT_TE_ID_ORDER_CONFIRMED = (os.getenv("MSG91_DLT_TE_ID_ORDER_CONFIRMED") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    MSG91_DLT_TE_ID_PAYMENT_CONFIRMED = (os.getenv("MSG91_DLT_TE_ID_PAYMENT_CONFIRMED") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    MSG91_DLT_TE_ID_PAYMENT_FAILED = (os.getenv("MSG91_DLT_TE_ID_PAYMENT_FAILED") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    MSG91_DLT_TE_ID_ORDER_PROCESSING = (os.getenv("MSG91_DLT_TE_ID_ORDER_PROCESSING") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    MSG91_DLT_TE_ID_ORDER_SHIPPED = (os.getenv("MSG91_DLT_TE_ID_ORDER_SHIPPED") or os.getenv("MSG91_DLT_TE_ID_SHIPPING", "")).strip()
+    MSG91_DLT_TE_ID_OUT_FOR_DELIVERY = (os.getenv("MSG91_DLT_TE_ID_OUT_FOR_DELIVERY") or os.getenv("MSG91_DLT_TE_ID_SHIPPING", "")).strip()
+    MSG91_DLT_TE_ID_ORDER_DELIVERED = (os.getenv("MSG91_DLT_TE_ID_ORDER_DELIVERED") or os.getenv("MSG91_DLT_TE_ID_SHIPPING", "")).strip()
+    MSG91_DLT_TE_ID_ORDER_CANCELLED = (os.getenv("MSG91_DLT_TE_ID_ORDER_CANCELLED") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    MSG91_DLT_TE_ID_REFUND_UPDATE = (os.getenv("MSG91_DLT_TE_ID_REFUND_UPDATE") or os.getenv("MSG91_DLT_TE_ID_ORDER", "")).strip()
+    # Legacy grouped keys preserved
+    MSG91_DLT_TE_ID_OTP = MSG91_DLT_TE_ID_OTP_LOGIN
+    MSG91_DLT_TE_ID_ORDER = MSG91_DLT_TE_ID_ORDER_CONFIRMED
+    MSG91_DLT_TE_ID_SHIPPING = MSG91_DLT_TE_ID_ORDER_SHIPPED
+    OTP_EXPIRY_MINUTES = int(os.getenv("OTP_EXPIRY_MINUTES", "10"))
+    OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "30"))
+    OTP_MAX_RESENDS_PER_WINDOW = int(os.getenv("OTP_MAX_RESENDS_PER_WINDOW", "5"))
+
+    # Razorpay Payment Gateway Configuration (Base Currency: INR)
+    PAYMENT_MODE = os.getenv("PAYMENT_MODE", "development").strip().lower()
+    RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
+    ALLOW_DEMO_CHECKOUT = os.getenv("FLASK_ENV", "development").strip().lower() != "production"
 
 
 class DevelopmentConfig(Config):
@@ -57,6 +92,8 @@ class DevelopmentConfig(Config):
 
 class ProductionConfig(Config):
     DEBUG = False
+    SESSION_COOKIE_SECURE = True
+    ALLOW_DEMO_CHECKOUT = False
 
 
 class TestingConfig(Config):

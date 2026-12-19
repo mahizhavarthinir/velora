@@ -1,7 +1,13 @@
 from io import BytesIO
+from decimal import Decimal
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 from models.order import Order
+from services.currency_service import format_indian_number
+
+
+def _fmt_rs(val) -> str:
+    return f"Rs. {format_indian_number(Decimal(str(val or 0)))}"
 
 
 def _pdf_safe(text: str) -> str:
@@ -84,8 +90,8 @@ def generate_order_invoice_pdf(order: Order) -> bytes:
     for item in order.items:
         name = _pdf_safe(item.product_name[:44])
         variant = _pdf_safe((item.selected_variant or "Standard")[:15])
-        unit = f"${float(item.price):.2f}"
-        line_total = f"${float(item.price) * item.quantity:.2f}"
+        unit = _fmt_rs(item.price)
+        line_total = _fmt_rs(float(item.price) * item.quantity)
         pdf.cell(92, 8, name, border=1)
         pdf.cell(30, 8, variant, border=1)
         pdf.cell(18, 8, str(item.quantity), border=1, align="C")
@@ -100,27 +106,27 @@ def generate_order_invoice_pdf(order: Order) -> bytes:
         pdf.cell(46, 7, _pdf_safe(label), align="R")
         pdf.cell(32, 7, _pdf_safe(value), align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
-    add_total_row("Subtotal:", f"${float(order.subtotal_amount):.2f}")
+    add_total_row("Subtotal:", _fmt_rs(order.subtotal_amount))
     add_total_row(
         "Shipping:",
-        "Free" if float(order.shipping_cost) == 0 else f"${float(order.shipping_cost):.2f}",
+        "Free" if float(order.shipping_cost) == 0 else _fmt_rs(order.shipping_cost),
     )
     if float(order.discount_amount or 0) > 0:
         add_total_row(
             f"Coupon ({order.coupon_code or 'Promo'}):",
-            f"-${float(order.discount_amount):.2f}",
+            f"-{_fmt_rs(order.discount_amount)}",
         )
     if float(order.loyalty_discount or 0) > 0:
         add_total_row(
             f"Loyalty ({order.loyalty_points_used} pts):",
-            f"-${float(order.loyalty_discount):.2f}",
+            f"-{_fmt_rs(order.loyalty_discount)}",
         )
     if float(order.gift_card_amount or 0) > 0:
         add_total_row(
             f"Gift Card ({order.gift_card_code}):",
-            f"-${float(order.gift_card_amount):.2f}",
+            f"-{_fmt_rs(order.gift_card_amount)}",
         )
-    add_total_row("Total Paid (Demo):", f"${float(order.total_amount):.2f}", bold=True)
+    add_total_row("Total Paid (Demo):", _fmt_rs(order.total_amount), bold=True)
 
     pdf.ln(10)
     pdf.set_font("Helvetica", "I", 9)

@@ -13,8 +13,8 @@ class CartError(Exception):
 
 def _calculate_totals(items: list[dict]) -> dict:
     subtotal = round(sum(item["line_total"] for item in items), 2)
-    threshold = float(current_app.config.get("FREE_SHIPPING_THRESHOLD", 150.00))
-    std_fee = float(current_app.config.get("STANDARD_SHIPPING_FEE", 12.00))
+    threshold = float(current_app.config.get("FREE_SHIPPING_THRESHOLD", 999.00))
+    std_fee = float(current_app.config.get("STANDARD_SHIPPING_FEE", 79.00))
     if subtotal == 0:
         shipping = 0.0
     elif subtotal >= threshold:
@@ -31,6 +31,7 @@ def _calculate_totals(items: list[dict]) -> dict:
         "free_shipping_threshold": threshold,
         "amount_to_free_shipping": round(max(0.0, threshold - subtotal), 2),
         "total": total,
+        "currency": "INR",
     }
 
 

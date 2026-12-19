@@ -40,22 +40,135 @@ class Category(db.Model):
         return data
 
 
+class Brand(db.Model):
+    __tablename__ = "brands"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(80), unique=True, nullable=False, index=True)
+    slug = db.Column(db.String(100), unique=True, nullable=False)
+    logo_url = db.Column(db.String(500), nullable=True)
+    manufacturer = db.Column(db.String(140), nullable=True)
+    description = db.Column(db.String(300), nullable=True)
+    is_featured = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    products = db.relationship("Product", back_populates="brand_obj")
+
+    def to_dict(self, product_count: int | None = None) -> dict:
+        data = {
+            "id": self.id,
+            "name": self.name,
+            "slug": self.slug,
+            "logo_url": self.logo_url or "",
+            "manufacturer": self.manufacturer or self.name,
+            "description": self.description or "",
+            "is_featured": bool(self.is_featured),
+        }
+        if product_count is not None:
+            data["product_count"] = product_count
+        return data
+
+
+class ProductImage(db.Model):
+    __tablename__ = "product_images"
+
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    image_url = db.Column(db.String(500), nullable=False)
+    alt_text = db.Column(db.String(180), nullable=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    is_primary = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    product = db.relationship("Product", back_populates="image_records")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "image_url": self.image_url,
+            "alt_text": self.alt_text or "",
+            "sort_order": self.sort_order,
+            "is_primary": bool(self.is_primary),
+        }
+
+
+class ProductVariant(db.Model):
+    __tablename__ = "product_variants"
+
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sku = db.Column(db.String(80), nullable=True)
+    variant_name = db.Column(db.String(120), nullable=False)
+    color = db.Column(db.String(60), nullable=True)
+    size = db.Column(db.String(60), nullable=True)
+    model = db.Column(db.String(80), nullable=True)
+    price_delta = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    stock = db.Column(db.Integer, nullable=False, default=0)
+    image_url = db.Column(db.String(500), nullable=True)
+
+    product = db.relationship("Product", back_populates="variant_records")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "sku": self.sku or "",
+            "variant_name": self.variant_name,
+            "color": self.color or "",
+            "size": self.size or "",
+            "model": self.model or "",
+            "price_delta": float(self.price_delta or 0),
+            "stock": int(self.stock or 0),
+            "image_url": self.image_url or "",
+        }
+
+
 class Product(db.Model):
     __tablename__ = "products"
 
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(180), nullable=False, index=True)
+    brand = db.Column(db.String(80), nullable=True, index=True)
+    brand_id = db.Column(
+        db.Integer, db.ForeignKey("brands.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    manufacturer = db.Column(db.String(140), nullable=True)
+    sku = db.Column(db.String(60), nullable=True, index=True)
+    gtin_barcode = db.Column(db.String(64), nullable=True, index=True)
+    country_of_origin = db.Column(db.String(80), nullable=True)
+    verification_status = db.Column(db.String(30), nullable=False, default="unverified")
+    supplier_id = db.Column(
+        db.Integer, db.ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     description = db.Column(db.Text, nullable=False)
+    specifications = db.Column(db.Text, nullable=True)  # JSON dict of verified specs
+    data_source = db.Column(db.String(60), nullable=True)
     price = db.Column(db.Numeric(10, 2), nullable=False)
+    mrp = db.Column(db.Numeric(10, 2), nullable=True)
     original_price = db.Column(db.Numeric(10, 2), nullable=True)
     image = db.Column(db.String(500), nullable=False)
     gallery_images = db.Column(db.Text, nullable=True)  # JSON list of image URLs
     category = db.Column(db.String(80), nullable=False, index=True)
     subcategory = db.Column(db.String(80), nullable=True, index=True)
-    variants = db.Column(db.Text, nullable=True)  # JSON {"colors": [], "sizes": []}
+    variants = db.Column(db.Text, nullable=True)  # JSON {"colors": [], "sizes": [], "models": []}
     stock = db.Column(db.Integer, nullable=False, default=0)
-    rating = db.Column(db.Numeric(3, 2), nullable=False, default=4.8)
+    rating = db.Column(db.Numeric(3, 2), nullable=True)
     review_count = db.Column(db.Integer, nullable=False, default=0)
+    is_rating_verified = db.Column(db.Boolean, nullable=False, default=False)
+    image_needs_review = db.Column(db.Boolean, nullable=False, default=False)
     is_featured = db.Column(db.Boolean, nullable=False, default=False)
     is_new_arrival = db.Column(db.Boolean, nullable=False, default=False)
     is_best_seller = db.Column(db.Boolean, nullable=False, default=False)
@@ -66,6 +179,19 @@ class Product(db.Model):
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
 
+    brand_obj = db.relationship("Brand", back_populates="products")
+    supplier = db.relationship("Supplier", back_populates="products")
+    image_records = db.relationship(
+        "ProductImage",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        order_by="ProductImage.sort_order.asc()",
+    )
+    variant_records = db.relationship(
+        "ProductVariant",
+        back_populates="product",
+        cascade="all, delete-orphan",
+    )
     reviews = db.relationship(
         "Review",
         back_populates="product",
@@ -80,6 +206,9 @@ class Product(db.Model):
 
     def get_gallery(self) -> list[str]:
         imgs = [self.image] if self.image else []
+        for rec in getattr(self, "image_records", []) or []:
+            if rec.image_url and rec.image_url not in imgs:
+                imgs.append(rec.image_url)
         if self.gallery_images:
             try:
                 parsed = json.loads(self.gallery_images)
@@ -94,19 +223,38 @@ class Product(db.Model):
                         imgs.append(clean)
         return imgs
 
-    def get_variants(self) -> dict:
-        default_variants = {"colors": ["Signature"], "sizes": ["Standard"]}
-        if not self.variants:
-            return default_variants
+    def get_specifications(self) -> dict:
+        if not self.specifications:
+            return {}
         try:
-            parsed = json.loads(self.variants)
-            if isinstance(parsed, dict):
-                return {
-                    "colors": parsed.get("colors") or ["Signature"],
-                    "sizes": parsed.get("sizes") or ["Standard"],
-                }
+            parsed = json.loads(self.specifications)
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
-            pass
+            return {}
+
+    def get_variants(self) -> dict:
+        default_variants = {"colors": ["Signature"], "sizes": ["Standard"], "models": []}
+        if self.variants:
+            try:
+                parsed = json.loads(self.variants)
+                if isinstance(parsed, dict):
+                    return {
+                        "colors": parsed.get("colors") or ["Signature"],
+                        "sizes": parsed.get("sizes") or ["Standard"],
+                        "models": parsed.get("models") or [],
+                    }
+            except Exception:
+                pass
+        v_recs = getattr(self, "variant_records", []) or []
+        if v_recs:
+            colors = list(dict.fromkeys(v.color for v in v_recs if v.color))
+            sizes = list(dict.fromkeys(v.size for v in v_recs if v.size))
+            models = list(dict.fromkeys(v.model for v in v_recs if v.model))
+            return {
+                "colors": colors or ["Signature"],
+                "sizes": sizes or ["Standard"],
+                "models": models,
+            }
         return default_variants
 
     @property
@@ -146,11 +294,25 @@ class Product(db.Model):
             if self.original_price is not None
             else (float(self.price) if self.active_flash_sale else None)
         )
+        has_verified_rating = bool(
+            (self.is_rating_verified and self.rating is not None)
+            or (self.review_count and self.review_count > 0 and self.rating is not None)
+        )
         return {
             "id": self.id,
             "name": self.name,
+            "brand": self.brand or "VELORA",
+            "manufacturer": self.manufacturer or self.brand or "VELORA Commerce",
+            "sku": self.sku or f"VLR-{self.id:05d}",
+            "gtin_barcode": self.gtin_barcode or None,
+            "country_of_origin": self.country_of_origin or None,
+            "verification_status": self.verification_status or "unverified",
+            "supplier_id": self.supplier_id,
             "description": self.description,
+            "specifications": self.get_specifications(),
+            "data_source": self.data_source or "Curated Catalog",
             "price": eff_price,
+            "mrp": float(self.mrp) if self.mrp is not None else None,
             "base_price": float(self.price),
             "original_price": compare_price,
             "discount_percent": self.discount_percent,
@@ -159,10 +321,13 @@ class Product(db.Model):
             "category": self.category,
             "subcategory": self.subcategory or self.category,
             "variants": self.get_variants(),
+            "variant_items": [v.to_dict() for v in (self.variant_records or [])],
             "stock": self.stock,
             "in_stock": self.stock > 0,
-            "rating": float(self.rating) if self.rating is not None else 4.8,
-            "review_count": self.review_count or 0,
+            "is_rating_verified": has_verified_rating,
+            "image_needs_review": bool(self.image_needs_review),
+            "rating": float(self.rating) if has_verified_rating else None,
+            "review_count": int(self.review_count or 0) if has_verified_rating else 0,
             "is_featured": bool(self.is_featured),
             "is_new_arrival": bool(self.is_new_arrival),
             "is_best_seller": bool(self.is_best_seller),

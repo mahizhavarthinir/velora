@@ -40,19 +40,19 @@
 
       <div class="summary-row">
         <span>Subtotal</span>
-        <strong id="cartSubtotal">$0.00</strong>
+        <strong id="cartSubtotal">{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row" id="cartDiscountRow" style="display:none; color:var(--success);">
         <span>Promo Discount</span>
-        <strong id="cartDiscount">-$0.00</strong>
+        <strong id="cartDiscount">-{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row">
         <span>Shipping</span>
-        <strong id="cartShipping">$0.00</strong>
+        <strong id="cartShipping">{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row summary-row--total">
         <span>Estimated Total</span>
-        <span id="cartTotal">$0.00</span>
+        <span id="cartTotal">{{ format_price(0) }}</span>
       </div>
 
       <div style="display:grid; gap:10px; margin-top:22px;">

@@ -9,7 +9,13 @@ def get_current_user() -> User | None:
     user_id = session.get("user_id")
     if not user_id:
         return None
-    return db.session.get(User, user_id)
+    user = db.session.get(User, user_id)
+    if not user or not bool(user.is_active):
+        return None
+    sess_ver = session.get("user_session_version")
+    if sess_ver is not None and int(sess_ver) != int(user.session_version or 1):
+        return None
+    return user
 
 
 def login_required(fn):

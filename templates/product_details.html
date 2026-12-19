@@ -35,26 +35,36 @@
 
       <div class="product-detail__info">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span class="section__eyebrow" style="margin:0;">{{ product.category }} &middot; {{ product.subcategory or product.category }}</span>
+          <span class="section__eyebrow" style="margin:0;">{{ product.brand or 'VELORA' }} &middot; {{ product.category }} &middot; {{ product.subcategory or product.category }}</span>
           {% if product.active_flash_sale %}
           <span class="pill pill--flash">Flash Deal</span>
           {% endif %}
         </div>
 
         <h1 class="product-detail__title">{{ product.name }}</h1>
+        <div style="font-size:0.84rem; color:var(--muted); margin-top:-6px;">
+          Brand: <strong>{{ product.brand or 'VELORA' }}</strong> &middot;
+          Manufacturer: <strong>{{ product.manufacturer or product.brand or 'VELORA Commerce' }}</strong> &middot;
+          SKU: <strong>{{ product.sku or ('VLR-%05d'|format(product.id)) }}</strong>
+        </div>
 
         <div class="product-card__rating" style="margin-bottom:0;">
+          {% if (product.is_rating_verified or (product.review_count or 0) > 0) and product.rating is not none %}
           <span class="star-icon">&#9733;</span>
           <strong id="detailAvgRating">{{ '%.1f'|format(product.rating|float) }}</strong>
-          <span id="detailReviewCount">({{ product.review_count }} verified reviews)</span>
+          <span id="detailReviewCount">({{ product.review_count }} verified ratings/reviews)</span>
+          {% else %}
+          <strong id="detailAvgRating" style="color:var(--muted);">Not yet rated</strong>
+          <span id="detailReviewCount" style="color:var(--muted);">Be the first to review below</span>
+          {% endif %}
         </div>
 
         <div class="product-detail__price-row">
-          <span class="product-detail__price">${{ '%.2f'|format(product.effective_price) }}</span>
+          <span class="product-detail__price js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</span>
           {% if product.active_flash_sale %}
-          <span class="price-original" style="font-size:1.1rem;">${{ '%.2f'|format(product.price|float) }}</span>
+          <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.price|float) }}" style="font-size:1.1rem;">{{ format_price(product.price) }}</span>
           {% elif product.original_price %}
-          <span class="price-original" style="font-size:1.1rem;">${{ '%.2f'|format(product.original_price|float) }}</span>
+          <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.original_price|float) }}" style="font-size:1.1rem;">{{ format_price(product.original_price) }}</span>
           {% endif %}
           {% if product.discount_percent > 0 %}
           <span class="pill pill--discount">Save {{ product.discount_percent }}%</span>
@@ -62,6 +72,18 @@
         </div>
 
         <p class="product-detail__description">{{ product.description }}</p>
+
+        {% set specs = product.get_specifications() %}
+        {% if specs %}
+        <div style="background:var(--surface-subtle); border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px;">
+          <div style="font-size:0.78rem; font-weight:800; text-transform:uppercase; color:var(--muted); margin-bottom:6px;">Product Specifications</div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:6px 14px; font-size:0.84rem;">
+            {% for sk, sv in specs.items() %}
+            <div><span style="color:var(--muted);">{{ sk }}:</span> <strong>{{ sv }}</strong></div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
 
         <!-- Product Variants -->
         <div class="variant-group">
@@ -161,7 +183,7 @@
           class="btn btn--primary"
           data-bundle-ids="{{ ([product.id] + (frequently_bought | map(attribute='id') | list)) | join(',') }}"
         >
-          Add All {{ 1 + frequently_bought|length }} to Cart &middot; ${{ '%.2f'|format(bundle_total) }}
+          Add All {{ 1 + frequently_bought|length }} to Cart &middot; <span class="js-price" data-inr="{{ '%.2f'|format(bundle_total) }}">{{ format_price(bundle_total) }}</span>
         </button>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin-top:20px;">
@@ -169,7 +191,7 @@
           <img src="{{ product.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
           <div>
             <div style="font-weight:700; font-size:0.9rem;">{{ product.name }}</div>
-            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;">${{ '%.2f'|format(product.effective_price) }}</div>
+            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;" class="js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</div>
           </div>
         </div>
         {% for fbt in frequently_bought %}
@@ -178,7 +200,7 @@
           <img src="{{ fbt.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
           <div>
             <div style="font-weight:700; font-size:0.9rem;">{{ fbt.name }}</div>
-            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;">${{ '%.2f'|format(fbt.effective_price) }}</div>
+            <div style="font-size:0.82rem; color:var(--coral); font-weight:700;" class="js-price" data-inr="{{ '%.2f'|format(fbt.effective_price) }}">{{ format_price(fbt.effective_price) }}</div>
           </div>
         </a>
         {% endfor %}

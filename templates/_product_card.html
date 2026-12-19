@@ -36,41 +36,69 @@
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
       </button>
+      <button
+        type="button"
+        class="quickview-toggle js-quick-view"
+        title="Quick View"
+        aria-label="Quick View {{ product.name }}"
+        data-product-id="{{ product.id }}"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
     </div>
 
     <a href="{{ url_for('products.product_details_page', product_id=product.id) }}">
-      <img src="{{ product.image }}" alt="{{ product.name }}" class="product-card__image" loading="lazy">
+      <img src="{{ product.image }}" alt="{{ product.name }}" class="product-card__image" loading="lazy" onerror="this.onerror=null;this.src='/static/images/prod-headphones.jpg';">
     </a>
   </div>
 
   <div class="product-card__body">
-    <div class="product-card__category">{{ product.category }}</div>
+    <div class="product-card__category">
+      <strong style="color:var(--charcoal);">{{ product.brand or 'VELORA' }}</strong> &middot; {{ product.category }}
+    </div>
     <h3 class="product-card__title">
       <a href="{{ url_for('products.product_details_page', product_id=product.id) }}">{{ product.name }}</a>
     </h3>
-    <div class="product-card__rating">
-      <span class="star-icon">&#9733;</span>
-      <span>{{ '%.1f'|format(product.rating|float) }}</span>
-      <span>({{ product.review_count }})</span>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:10px; font-size:0.8rem;">
+      <div class="product-card__rating" style="margin:0;">
+        {% if (product.is_rating_verified or (product.review_count or 0) > 0) and product.rating is not none %}
+        <span class="star-icon">&#9733;</span>
+        <span>{{ '%.1f'|format(product.rating|float) }}</span>
+        <span>({{ product.review_count }})</span>
+        {% else %}
+        <span style="color:var(--muted);">No reviews yet</span>
+        {% endif %}
+      </div>
+      <span style="font-weight:600; color:{% if product.stock > 5 %}var(--success){% elif product.stock > 0 %}#D97706{% else %}var(--danger){% endif %};">
+        {% if product.stock > 5 %}In Stock{% elif product.stock > 0 %}{{ product.stock }} left{% else %}Sold Out{% endif %}
+      </span>
     </div>
 
     <div class="product-card__footer">
       <div class="price-block">
-        <span class="price-current">${{ '%.2f'|format(product.effective_price) }}</span>
+        <span class="price-current js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</span>
         {% if product.active_flash_sale %}
-        <span class="price-original">${{ '%.2f'|format(product.price|float) }}</span>
+        <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.price|float) }}">{{ format_price(product.price) }}</span>
         {% elif product.original_price %}
-        <span class="price-original">${{ '%.2f'|format(product.original_price|float) }}</span>
+        <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.original_price|float) }}">{{ format_price(product.original_price) }}</span>
         {% endif %}
       </div>
-      <button
-        type="button"
-        class="btn btn--primary btn--sm js-add-to-cart"
-        data-product-id="{{ product.id }}"
-        {% if product.stock <= 0 %}disabled{% endif %}
-      >
-        {% if product.stock > 0 %}Quick Add{% else %}Sold Out{% endif %}
-      </button>
+      <div style="display:flex; gap:6px;">
+        <button
+          type="button"
+          class="btn btn--outline btn--sm js-quick-view"
+          data-product-id="{{ product.id }}"
+          title="Quick View"
+        >View</button>
+        <button
+          type="button"
+          class="btn btn--primary btn--sm js-add-to-cart"
+          data-product-id="{{ product.id }}"
+          {% if product.stock <= 0 %}disabled{% endif %}
+        >
+          {% if product.stock > 0 %}Add{% else %}Sold Out{% endif %}
+        </button>
+      </div>
     </div>
   </div>
 </article>

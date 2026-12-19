@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from flask import Blueprint, Response, abort, jsonify, render_template, request
+from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, url_for
 from database import db
 from models.extras import Address, Notification, ReturnRequest
 from models.order import Order
@@ -11,6 +11,15 @@ from services.order_service import (
     create_order_from_cart,
     update_order_status,
 )
+from services.razorpay_service import (
+    create_razorpay_order_for_cart,
+    get_razorpay_config,
+    process_razorpay_webhook_event,
+    record_razorpay_failure_or_cancel,
+    verify_and_capture_razorpay_payment,
+    verify_webhook_signature,
+)
+from services.security_service import record_audit_log
 
 orders_bp = Blueprint("orders", __name__)
 
@@ -30,6 +39,7 @@ def checkout_page():
         "checkout.html",
         saved_addresses=addresses,
         delivery_dates=delivery_dates,
+        payment_config=get_razorpay_config(),
     )
 
 
@@ -42,6 +52,8 @@ def order_success_page(order_id: int):
         abort(404)
     if order.user_id != user.id and user.role != "admin":
         abort(403)
+    if order.payment_status not in ("Paid", "Demo Paid", "Refunded"):
+        return redirect(url_for("orders.orders_page"))
     return render_template("order_success.html", order=order)
 
 
@@ -114,6 +126,14 @@ def api_update_order_status(order_id: int):
         order = update_order_status(order_id, new_status)
     except OrderError as err:
         return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="order_status_updated",
+        target_type="order",
+        target_id=order.id,
+        details=f"order_number={order.order_number} status={order.status}",
+        actor_user=get_current_user(),
+    )
 
     return jsonify(
         {
@@ -215,3 +235,112 @@ def api_customer_returns():
     )
     db.session.commit()
     return jsonify({"message": "Return request submitted.", "return_request": rr.to_dict()}), 201
+
+
+@orders_bp.route("/api/payments/config", methods=["GET"])
+def api_payment_config():
+    """Return non-secret payment gateway readiness metadata for checkout UI."""
+    return jsonify(get_razorpay_config()), 200
+
+
+@orders_bp.route("/api/payments/razorpay/create-order", methods=["POST"])
+@login_required
+def api_razorpay_create_order():
+    user = get_current_user()
+    data = request.get_json(silent=True) or {}
+    try:
+        checkout_payload = create_razorpay_order_for_cart(user.id, data)
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+    return jsonify(checkout_payload), 201
+
+
+@orders_bp.route("/api/payments/razorpay/verify", methods=["POST"])
+@login_required
+def api_razorpay_verify_payment():
+    user = get_current_user()
+    data = request.get_json(silent=True) or {}
+    rp_order_id = (data.get("razorpay_order_id") or "").strip()
+    rp_payment_id = (data.get("razorpay_payment_id") or "").strip()
+    rp_signature = (data.get("razorpay_signature") or "").strip()
+    method_hint = (data.get("payment_method") or "").strip() or None
+
+    try:
+        order = verify_and_capture_razorpay_payment(
+            user_id=user.id,
+            razorpay_order_id=rp_order_id,
+            razorpay_payment_id=rp_payment_id,
+            razorpay_signature=rp_signature,
+            method_hint=method_hint,
+        )
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    return (
+        jsonify(
+            {
+                "message": "Payment verified and order confirmed.",
+                "order": order.to_dict(),
+            }
+        ),
+        200,
+    )
+
+
+@orders_bp.route("/api/payments/razorpay/failure", methods=["POST"])
+@login_required
+def api_razorpay_record_failure():
+    user = get_current_user()
+    data = request.get_json(silent=True) or {}
+    rp_order_id = (data.get("razorpay_order_id") or "").strip()
+    if not rp_order_id:
+        return jsonify({"error": "razorpay_order_id is required."}), 400
+    try:
+        result = record_razorpay_failure_or_cancel(
+            user_id=user.id,
+            razorpay_order_id=rp_order_id,
+            cancelled=bool(data.get("cancelled")),
+            failure_code=(data.get("code") or "").strip(),
+            failure_reason=(data.get("reason") or "").strip(),
+        )
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+    return jsonify(result), 200
+
+
+@orders_bp.route("/api/webhooks/razorpay", methods=["POST"])
+def api_razorpay_webhook():
+    """Authenticated webhook receiver for Razorpay payment/refund events."""
+    webhook_secret = (current_app.config.get("RAZORPAY_WEBHOOK_SECRET") or "").strip()
+    if not webhook_secret:
+        return (
+            jsonify(
+                {
+                    "error": "RAZORPAY_WEBHOOK_SECRET is not configured on the server.",
+                    "status": "rejected",
+                }
+            ),
+            503,
+        )
+
+    raw_body = request.get_data()
+    sig_header = request.headers.get("X-Razorpay-Signature", "")
+    if not verify_webhook_signature(raw_body, sig_header):
+        return jsonify({"error": "Invalid Razorpay webhook signature."}), 401
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid webhook JSON payload."}), 400
+
+    event_id = (
+        request.headers.get("X-Razorpay-Event-Id")
+        or payload.get("event_id")
+        or ""
+    ).strip()
+
+    try:
+        result = process_razorpay_webhook_event(event_id, payload)
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    return jsonify({"status": "ok", **result}), 200

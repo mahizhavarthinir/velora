@@ -57,6 +57,7 @@ class Review(db.Model):
     title = db.Column(db.String(160), nullable=False)
     comment = db.Column(db.Text, nullable=False)
     is_approved = db.Column(db.Boolean, nullable=False, default=True)
+    is_verified_purchase = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -78,6 +79,7 @@ class Review(db.Model):
             "title": self.title,
             "comment": self.comment,
             "is_approved": bool(self.is_approved),
+            "is_verified_purchase": bool(self.is_verified_purchase),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -111,7 +113,7 @@ class Coupon(db.Model):
         if subtotal < float(self.min_order_amount or 0):
             return (
                 False,
-                f"Minimum order amount of ${float(self.min_order_amount):.2f} required for {self.code}.",
+                f"Minimum order amount of ₹{float(self.min_order_amount):,.0f} required for {self.code}.",
             )
         return True, "Coupon applied."
 
@@ -328,5 +330,122 @@ class SupportTicket(db.Model):
             "subject": self.subject,
             "message": self.message,
             "status": self.status,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class OtpVerification(db.Model):
+    __tablename__ = "otp_verifications"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    mobile_number = db.Column(db.String(20), nullable=False, index=True)
+    purpose = db.Column(db.String(30), nullable=False, default="register")
+    otp_hash = db.Column(db.String(128), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    resend_count = db.Column(db.Integer, nullable=False, default=0)
+    last_sent_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    verified_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class SmsLog(db.Model):
+    __tablename__ = "sms_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    order_id = db.Column(
+        db.Integer, db.ForeignKey("orders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    mobile_number = db.Column(db.String(20), nullable=False, index=True)
+    event_type = db.Column(db.String(50), nullable=False, index=True)
+    provider = db.Column(db.String(40), nullable=False, default="development")
+    sender_id = db.Column(db.String(20), nullable=True)
+    dlt_pe_id = db.Column(db.String(60), nullable=True)
+    dlt_template_id = db.Column(db.String(60), nullable=True)
+    idempotency_key = db.Column(db.String(120), unique=True, nullable=True, index=True)
+    message_body = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="dev_simulated", index=True)
+    retry_count = db.Column(db.Integer, nullable=False, default=0)
+    provider_message_id = db.Column(db.String(120), nullable=True, index=True)
+    gateway_status_code = db.Column(db.String(40), nullable=True)
+    delivery_status_detail = db.Column(db.String(255), nullable=True)
+    dlr_payload = db.Column(db.Text, nullable=True)
+    error_message = db.Column(db.String(300), nullable=True)
+    delivered_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "order_id": self.order_id,
+            "mobile_number": self.mobile_number,
+            "event_type": self.event_type,
+            "provider": self.provider,
+            "sender_id": self.sender_id or "",
+            "dlt_pe_id": self.dlt_pe_id or "",
+            "dlt_template_id": self.dlt_template_id or "",
+            "idempotency_key": self.idempotency_key or "",
+            "message_body": self.message_body,
+            "status": self.status,
+            "retry_count": int(self.retry_count or 0),
+            "provider_message_id": self.provider_message_id or "",
+            "gateway_status_code": self.gateway_status_code or "",
+            "delivery_status_detail": self.delivery_status_detail or "",
+            "error_message": self.error_message or "",
+            "delivered_at": self.delivered_at.isoformat() if self.delivered_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class AuditLog(db.Model):
+    __tablename__ = "audit_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    actor_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    actor_email = db.Column(db.String(180), nullable=True)
+    action = db.Column(db.String(80), nullable=False, index=True)
+    target_type = db.Column(db.String(60), nullable=False)
+    target_id = db.Column(db.String(60), nullable=True)
+    details = db.Column(db.String(500), nullable=True)
+    ip_address = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "actor_user_id": self.actor_user_id,
+            "actor_email": self.actor_email or "",
+            "action": self.action,
+            "target_type": self.target_type,
+            "target_id": self.target_id or "",
+            "details": self.details or "",
+            "ip_address": self.ip_address or "",
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

@@ -11,6 +11,11 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="customer")
     phone = db.Column(db.String(40), nullable=True)
+    mobile_number = db.Column(db.String(20), unique=True, nullable=True, index=True)
+    is_mobile_verified = db.Column(db.Boolean, nullable=False, default=False)
+    sms_opt_in = db.Column(db.Boolean, nullable=False, default=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    session_version = db.Column(db.Integer, nullable=False, default=1)
     loyalty_points = db.Column(db.Integer, nullable=False, default=100)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
@@ -62,6 +67,11 @@ class User(db.Model):
             "email": self.email,
             "role": self.role,
             "phone": self.phone or "",
+            "mobile_number": self.mobile_number or self.phone or "",
+            "is_mobile_verified": bool(self.is_mobile_verified),
+            "sms_opt_in": bool(self.sms_opt_in),
+            "is_active": bool(self.is_active),
+            "session_version": int(self.session_version or 1),
             "loyalty_points": int(self.loyalty_points or 0),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

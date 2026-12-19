@@ -46,8 +46,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
 
-  wrapEl.style.display = "block";
-  wrapEl.innerHTML = `
+  function renderCompareTable(prods) {
+    wrapEl.style.display = "block";
+    wrapEl.innerHTML = `
     <table style="width:100%; border-collapse:collapse; min-width:620px;">
       <thead>
         <tr>
@@ -63,7 +64,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       <tbody>
         <tr>
           <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Price</td>
-          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);"><strong>$${p.price.toFixed(2)}</strong></td>`).join("")}
+          ${prods.map(p => `<td style="padding:12px; border-bottom:1px solid var(--border);"><strong>${window.VeloraCurrency.format(p.price)}</strong></td>`).join("")}
         </tr>
         <tr>
           <td style="padding:12px; border-bottom:1px solid var(--border); font-weight:700;">Category</td>
@@ -91,7 +92,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         </tr>
       </tbody>
     </table>
-  `;
+    `;
+  }
+  renderCompareTable(prods);
+  window.addEventListener("velora:currency-changed", () => renderCompareTable(prods));
 });
 </script>
 {% endblock %}

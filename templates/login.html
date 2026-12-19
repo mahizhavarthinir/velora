@@ -5,23 +5,90 @@
 <section class="auth-wrapper">
   <div class="auth-card">
     <h1 class="auth-card__title">Welcome back</h1>
-    <p class="auth-card__subtitle">Sign in to access your saved cart, checkout, and order tracking.</p>
+    <p class="auth-card__subtitle">Sign in via Email &amp; Password or one-time Mobile OTP.</p>
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:20px; background:var(--surface-subtle); padding:4px; border-radius:var(--radius-sm); border:1px solid var(--border);">
+      <button type="button" id="tabEmailLogin" class="btn btn--primary btn--sm">Email &amp; Password</button>
+      <button type="button" id="tabOtpLogin" class="btn btn--ghost btn--sm">Mobile OTP</button>
+    </div>
 
     <form id="loginForm" novalidate>
       <div class="form-group">
         <label class="form-label" for="loginEmail">Email Address</label>
-        <input type="email" id="loginEmail" class="input" placeholder="you@example.com" required>
+        <input type="email" id="loginEmail" class="input" autocomplete="email" placeholder="you@example.com" required>
       </div>
 
       <div class="form-group">
         <label class="form-label" for="loginPassword">Password</label>
-        <input type="password" id="loginPassword" class="input" placeholder="Enter your password" required>
+        <input type="password" id="loginPassword" class="input" autocomplete="current-password" placeholder="Enter your password" required>
       </div>
 
       <div class="form-error" id="loginError" style="margin-bottom:14px;"></div>
 
       <button type="submit" id="loginSubmitBtn" class="btn btn--primary btn--lg btn--full">Sign In</button>
+      <div style="text-align:right; margin-top:10px;">
+        <button type="button" id="openResetPwBtn" class="btn btn--ghost btn--sm" style="color:var(--accent);">Forgot password? Reset via OTP</button>
+      </div>
     </form>
+
+    <!-- Password Reset Panel -->
+    <div id="resetPasswordPanel" style="display:none;">
+      <form id="resetReqForm" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="resetMobileInput">Registered Indian Mobile Number</label>
+          <input type="tel" id="resetMobileInput" class="input" placeholder="+91 9876543210" required>
+        </div>
+        <div class="form-error" id="resetReqError" style="margin-bottom:12px;"></div>
+        <button type="submit" id="resetReqBtn" class="btn btn--primary btn--lg btn--full">Send Reset OTP</button>
+      </form>
+
+      <form id="resetConfirmForm" style="display:none; margin-top:14px;" novalidate>
+        <div id="resetOtpBanner" style="padding:12px 14px; border-radius:var(--radius-sm); background:var(--peach-soft); border:1px solid var(--peach); font-size:0.84rem; margin-bottom:14px;"></div>
+        <div class="form-group">
+          <label class="form-label" for="resetOtpCode">6-Digit Reset OTP</label>
+          <input type="text" id="resetOtpCode" class="input" maxlength="6" inputmode="numeric" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="resetNewPw">New Password</label>
+          <input type="password" id="resetNewPw" class="input" placeholder="Min 6 characters" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="resetConfirmPw">Confirm New Password</label>
+          <input type="password" id="resetConfirmPw" class="input" required>
+        </div>
+        <div class="form-error" id="resetConfirmError" style="margin-bottom:12px;"></div>
+        <button type="submit" id="resetConfirmBtn" class="btn btn--primary btn--lg btn--full">Reset Password</button>
+      </form>
+      <div style="text-align:center; margin-top:10px;">
+        <button type="button" id="backToLoginBtn" class="btn btn--ghost btn--sm">Back to Sign In</button>
+      </div>
+    </div>
+
+    <!-- Mobile OTP Login Form -->
+    <div id="otpLoginPanel" style="display:none;">
+      <form id="otpRequestForm" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="otpLoginMobile">Registered Indian Mobile Number</label>
+          <input type="tel" id="otpLoginMobile" class="input" placeholder="+91 9876543210" required>
+        </div>
+        <div class="form-error" id="otpReqError" style="margin-bottom:12px;"></div>
+        <button type="submit" id="otpSendBtn" class="btn btn--primary btn--lg btn--full">Request Sign-In OTP</button>
+      </form>
+
+      <form id="otpVerifyForm" style="display:none; margin-top:16px;" novalidate>
+        <div id="loginOtpBanner" style="padding:12px 14px; border-radius:var(--radius-sm); background:var(--peach-soft); border:1px solid var(--peach); font-size:0.84rem; margin-bottom:14px;"></div>
+        <div class="form-group">
+          <label class="form-label" for="otpLoginCode">6-Digit OTP</label>
+          <input type="text" id="otpLoginCode" class="input" maxlength="6" inputmode="numeric" placeholder="Enter OTP" style="letter-spacing:0.25em; font-weight:700; text-align:center;" required>
+        </div>
+        <div class="form-error" id="otpVerifyError" style="margin-bottom:12px;"></div>
+        <button type="submit" id="otpVerifyBtn" class="btn btn--primary btn--lg btn--full">Verify &amp; Sign In</button>
+        <div style="display:flex; justify-content:space-between; margin-top:10px;">
+          <button type="button" id="resendLoginOtpBtn" class="btn btn--ghost btn--sm">Resend OTP</button>
+          <button type="button" id="changeOtpMobileBtn" class="btn btn--ghost btn--sm">Change Number</button>
+        </div>
+      </form>
+    </div>
 
     <p style="margin:22px 0 0; font-size:0.88rem; color:var(--muted); text-align:center;">
       New to VELORA?
@@ -33,46 +100,253 @@
 
 {% block extra_js %}
 <script>
-document.getElementById("loginForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const errEl = document.getElementById("loginError");
-  const btn = document.getElementById("loginSubmitBtn");
-  errEl.textContent = "";
+(() => {
+  const loginForm = document.getElementById("loginForm");
+  const otpPanel = document.getElementById("otpLoginPanel");
+  const tabEmail = document.getElementById("tabEmailLogin");
+  const tabOtp = document.getElementById("tabOtpLogin");
+  const otpReqForm = document.getElementById("otpRequestForm");
+  const otpVerifyForm = document.getElementById("otpVerifyForm");
+  const resendBtn = document.getElementById("resendLoginOtpBtn");
+  let activeMobile = "";
+  let cooldownTimer = null;
 
-  const email = document.getElementById("loginEmail").value.trim();
-  const password = document.getElementById("loginPassword").value;
-  if (!email || !password) {
-    errEl.textContent = "Please enter both email and password.";
-    return;
-  }
-
-  btn.disabled = true;
-  btn.textContent = "Signing in...";
-  try {
-    const res = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      errEl.textContent = data.error || "Sign in failed.";
-      return;
-    }
+  function redirectAfterLogin(user) {
     const nextUrl = new URLSearchParams(window.location.search).get("next");
     if (nextUrl && nextUrl.startsWith("/") && !nextUrl.startsWith("//")) {
       window.location.href = nextUrl;
-    } else if (data.user.role === "admin") {
+    } else if (user.role === "admin") {
       window.location.href = "/admin";
     } else {
       window.location.href = "/";
     }
-  } catch (err) {
-    errEl.textContent = "Network error. Please try again.";
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Sign In";
   }
-});
+
+  function startCooldown(btn, seconds = 30) {
+    clearInterval(cooldownTimer);
+    let rem = seconds;
+    btn.disabled = true;
+    btn.textContent = `Resend OTP (${rem}s)`;
+    cooldownTimer = setInterval(() => {
+      rem -= 1;
+      if (rem <= 0) {
+        clearInterval(cooldownTimer);
+        btn.disabled = false;
+        btn.textContent = "Resend OTP";
+      } else {
+        btn.textContent = `Resend OTP (${rem}s)`;
+      }
+    }, 1000);
+  }
+
+  function showOtpBanner(dispatch) {
+    const devNote = dispatch.dev_test_otp
+      ? `<div style="margin-top:6px; padding:6px 10px; background:#fff; border-radius:6px; font-weight:700;">Development Mode OTP: <span style="color:var(--coral); letter-spacing:0.15em;">${window.VeloraUI.escapeHtml(dispatch.dev_test_otp)}</span></div>`
+      : "";
+    document.getElementById("loginOtpBanner").innerHTML = `
+      <div><strong>OTP Sent to ${window.VeloraUI.escapeHtml(dispatch.masked_mobile || activeMobile)}</strong></div>
+      <div style="color:var(--muted); margin-top:4px;">${window.VeloraUI.escapeHtml(dispatch.sms_notice || "")}</div>
+      ${devNote}
+    `;
+  }
+
+  tabEmail.addEventListener("click", () => {
+    loginForm.style.display = "block";
+    otpPanel.style.display = "none";
+    tabEmail.className = "btn btn--primary btn--sm";
+    tabOtp.className = "btn btn--ghost btn--sm";
+  });
+
+  tabOtp.addEventListener("click", () => {
+    loginForm.style.display = "none";
+    otpPanel.style.display = "block";
+    tabOtp.className = "btn btn--primary btn--sm";
+    tabEmail.className = "btn btn--ghost btn--sm";
+  });
+
+  loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("loginError");
+    const btn = document.getElementById("loginSubmitBtn");
+    errEl.textContent = "";
+
+    const email = document.getElementById("loginEmail").value.trim();
+    const password = document.getElementById("loginPassword").value;
+    if (!email || !password) {
+      errEl.textContent = "Please enter both email and password.";
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Signing in...";
+    try {
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Sign in failed.";
+        return;
+      }
+      redirectAfterLogin(data.user);
+    } catch {
+      errEl.textContent = "Network error. Please try again.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sign In";
+    }
+  });
+
+  otpReqForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("otpReqError");
+    const btn = document.getElementById("otpSendBtn");
+    errEl.textContent = "";
+    const mobile_number = document.getElementById("otpLoginMobile").value.trim();
+
+    btn.disabled = true;
+    btn.textContent = "Sending OTP...";
+    try {
+      const res = await fetch("/api/auth/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mobile_number, purpose: "login" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Could not send OTP.";
+        return;
+      }
+      activeMobile = data.otp_dispatch?.mobile_number || mobile_number;
+      otpReqForm.style.display = "none";
+      otpVerifyForm.style.display = "block";
+      showOtpBanner(data.otp_dispatch || {});
+      startCooldown(resendBtn, data.otp_dispatch?.resend_cooldown_seconds || 30);
+    } catch {
+      errEl.textContent = "Network error while requesting OTP.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Request Sign-In OTP";
+    }
+  });
+
+  otpVerifyForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("otpVerifyError");
+    const btn = document.getElementById("otpVerifyBtn");
+    errEl.textContent = "";
+    const otp = document.getElementById("otpLoginCode").value.trim();
+
+    btn.disabled = true;
+    btn.textContent = "Verifying...";
+    try {
+      const res = await fetch("/api/auth/otp/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mobile_number: activeMobile, otp }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Invalid OTP.";
+        return;
+      }
+      redirectAfterLogin(data.user);
+    } catch {
+      errEl.textContent = "Network error.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Verify & Sign In";
+    }
+  });
+
+  resendBtn.addEventListener("click", async () => {
+    const errEl = document.getElementById("otpVerifyError");
+    errEl.textContent = "";
+    const res = await fetch("/api/auth/otp/resend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mobile_number: activeMobile, purpose: "login" }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Unable to resend OTP.";
+      return;
+    }
+    showOtpBanner(data.otp_dispatch || {});
+    startCooldown(resendBtn, data.otp_dispatch?.resend_cooldown_seconds || 30);
+  });
+
+  document.getElementById("changeOtpMobileBtn").addEventListener("click", () => {
+    otpVerifyForm.style.display = "none";
+    otpReqForm.style.display = "block";
+  });
+
+  const resetPanel = document.getElementById("resetPasswordPanel");
+  const resetReqForm = document.getElementById("resetReqForm");
+  const resetConfirmForm = document.getElementById("resetConfirmForm");
+  let resetMobile = "";
+
+  document.getElementById("openResetPwBtn")?.addEventListener("click", () => {
+    loginForm.style.display = "none";
+    otpPanel.style.display = "none";
+    resetPanel.style.display = "block";
+  });
+
+  document.getElementById("backToLoginBtn")?.addEventListener("click", () => {
+    resetPanel.style.display = "none";
+    loginForm.style.display = "block";
+  });
+
+  resetReqForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("resetReqError");
+    errEl.textContent = "";
+    const mob = document.getElementById("resetMobileInput").value.trim();
+    const res = await fetch("/api/auth/password/reset-request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mobile_number: mob }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Unable to request password reset.";
+      return;
+    }
+    resetMobile = data.otp_dispatch?.mobile_number || mob;
+    resetReqForm.style.display = "none";
+    resetConfirmForm.style.display = "block";
+    const d = data.otp_dispatch || {};
+    document.getElementById("resetOtpBanner").innerHTML =
+      `<div>${window.VeloraUI.escapeHtml(d.sms_notice || data.message)}</div>` +
+      (d.dev_test_otp ? `<div style="margin-top:6px; font-weight:700;">Development OTP: <span>${window.VeloraUI.escapeHtml(d.dev_test_otp)}</span></div>` : "");
+  });
+
+  resetConfirmForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("resetConfirmError");
+    errEl.textContent = "";
+    const res = await fetch("/api/auth/password/reset-confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mobile_number: resetMobile,
+        otp: document.getElementById("resetOtpCode").value.trim(),
+        new_password: document.getElementById("resetNewPw").value,
+        confirm_password: document.getElementById("resetConfirmPw").value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || "Reset failed.";
+      return;
+    }
+    window.VeloraUI.toast(data.message || "Password reset!", "success");
+    resetConfirmForm.reset();
+    resetPanel.style.display = "none";
+    loginForm.style.display = "block";
+  });
+})();
 </script>
 {% endblock %}

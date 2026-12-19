@@ -1,5 +1,6 @@
 import json
 import os
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
@@ -14,23 +15,45 @@ def _apply_incremental_migrations() -> None:
     inspector = inspect(db.engine)
     dialect = db.engine.dialect.name
     bool_default_false = "TINYINT(1) NOT NULL DEFAULT 0" if dialect == "mysql" else "BOOLEAN NOT NULL DEFAULT 0"
+    bool_default_true = "TINYINT(1) NOT NULL DEFAULT 1" if dialect == "mysql" else "BOOLEAN NOT NULL DEFAULT 1"
     numeric_zero = "DECIMAL(10, 2) NOT NULL DEFAULT 0.00" if dialect == "mysql" else "NUMERIC(10, 2) NOT NULL DEFAULT 0.00"
 
     column_migrations = {
         "users": [
             ("phone", "VARCHAR(40) NULL"),
+            ("mobile_number", "VARCHAR(20) NULL"),
+            ("is_mobile_verified", bool_default_false),
+            ("sms_opt_in", bool_default_false),
+            ("is_active", bool_default_true),
+            ("session_version", "INT NOT NULL DEFAULT 1"),
             ("loyalty_points", "INT NOT NULL DEFAULT 100"),
         ],
         "categories": [
             ("subcategories", "TEXT NULL"),
         ],
         "products": [
+            ("brand", "VARCHAR(80) NULL"),
+            ("brand_id", "INT NULL"),
+            ("manufacturer", "VARCHAR(140) NULL"),
+            ("sku", "VARCHAR(60) NULL"),
+            ("gtin_barcode", "VARCHAR(64) NULL"),
+            ("country_of_origin", "VARCHAR(80) NULL"),
+            ("verification_status", "VARCHAR(30) NOT NULL DEFAULT 'unverified'"),
+            ("supplier_id", "INT NULL"),
+            ("specifications", "TEXT NULL"),
+            ("data_source", "VARCHAR(60) NULL"),
+            ("is_rating_verified", bool_default_false),
+            ("image_needs_review", bool_default_false),
             ("subcategory", "VARCHAR(80) NULL"),
             ("gallery_images", "TEXT NULL"),
             ("variants", "TEXT NULL"),
+            ("mrp", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
             ("is_flash_sale", bool_default_false),
             ("flash_sale_price", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
             ("flash_sale_ends_at", "DATETIME NULL"),
+        ],
+        "reviews": [
+            ("is_verified_purchase", bool_default_false),
         ],
         "cart_items": [
             ("selected_variant", "VARCHAR(120) NULL"),
@@ -48,10 +71,24 @@ def _apply_incremental_migrations() -> None:
             ("estimated_delivery", "VARCHAR(60) NULL"),
             ("payment_method", "VARCHAR(40) NOT NULL DEFAULT 'Demo Checkout'"),
             ("payment_status", "VARCHAR(40) NOT NULL DEFAULT 'Demo Paid'"),
+            ("payment_gateway", "VARCHAR(30) NOT NULL DEFAULT 'demo'"),
+            ("razorpay_order_id", "VARCHAR(80) NULL"),
+            ("razorpay_payment_id", "VARCHAR(80) NULL"),
+            ("paid_at", "DATETIME NULL"),
             ("cancellation_reason", "VARCHAR(255) NULL"),
         ],
         "order_items": [
             ("selected_variant", "VARCHAR(120) NULL"),
+        ],
+        "sms_logs": [
+            ("dlt_pe_id", "VARCHAR(60) NULL"),
+            ("idempotency_key", "VARCHAR(120) NULL"),
+            ("retry_count", "INT NOT NULL DEFAULT 0"),
+            ("gateway_status_code", "VARCHAR(40) NULL"),
+            ("delivery_status_detail", "VARCHAR(255) NULL"),
+            ("dlr_payload", "TEXT NULL"),
+            ("delivered_at", "DATETIME NULL"),
+            ("updated_at", "DATETIME NULL"),
         ],
     }
 
@@ -66,76 +103,121 @@ def _apply_incremental_migrations() -> None:
                     conn.execute(
                         text(f"ALTER TABLE `{table_name}` ADD COLUMN `{col_name}` {col_ddl}")
                     )
+        if dialect == "mysql" and "products" in existing_tables:
+            conn.execute(text("ALTER TABLE `products` MODIFY COLUMN `rating` DECIMAL(3, 2) NULL"))
+            existing_indexes = {
+                idx.get("name") for idx in inspector.get_indexes("products") if idx.get("name")
+            }
+            for idx_name, col_name in (
+                ("ix_products_brand", "brand"),
+                ("ix_products_sku", "sku"),
+                ("ix_products_gtin_barcode", "gtin_barcode"),
+                ("ix_products_supplier_id", "supplier_id"),
+            ):
+                if idx_name not in existing_indexes:
+                    conn.execute(
+                        text(f"CREATE INDEX `{idx_name}` ON `products` (`{col_name}`)")
+                    )
+            if "suppliers" in existing_tables:
+                fk_exists = conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products' "
+                        "AND COLUMN_NAME = 'supplier_id' AND REFERENCED_TABLE_NAME = 'suppliers'"
+                    )
+                ).scalar()
+                if not fk_exists:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE `products` ADD CONSTRAINT `fk_products_supplier_id` "
+                            "FOREIGN KEY (`supplier_id`) REFERENCES `suppliers`(`id`) ON DELETE SET NULL"
+                        )
+                    )
 
 
 def init_db_and_seed() -> None:
-    """Create/upgrade all database tables and seed initial VELORA data if missing."""
+    """Create/upgrade all database tables and seed 25 categories & real multi-brand products idempotently."""
+    from models.operations import (  # noqa: F401
+        Banner,
+        CenterInventory,
+        DeliveryPartner,
+        DeliveryZone,
+        FulfillmentCenter,
+        NewsletterSubscriber,
+        OrderStatusHistory,
+        PurchaseOrder,
+        StockMovement,
+        Supplier,
+    )
     from models.user import User
-    from models.product import Category, Product
-    from models.order import Order, OrderItem  # noqa: F401
+    from models.product import Brand, Category, Product, ProductImage, ProductVariant
+    from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent  # noqa: F401
     from models.cart import CartItem  # noqa: F401
     from models.extras import (
         Address,
+        AuditLog,  # noqa: F401
         Coupon,
         GiftCard,
         Notification,
+        OtpVerification,  # noqa: F401
         Review,
+        SmsLog,  # noqa: F401
+    )
+    from services.catalog_seed import (
+        CATEGORY_ALIASES,
+        CATEGORY_SPECS,
+        build_full_catalog_products,
+        load_verified_catalog_records,
     )
 
-    _apply_incremental_migrations()
     db.create_all()
+    _apply_incremental_migrations()
 
-    # Seed / enrich categories with subcategories
-    default_categories = [
-        {
-            "name": "Electronics",
-            "slug": "electronics",
-            "description": "Precision-engineered audio, wearables, and connected essentials.",
-            "image": "/static/images/prod-headphones.jpg",
-            "subcategories": json.dumps(["Headphones & Audio", "Smart Wearables", "Acoustic Speakers"]),
-        },
-        {
-            "name": "Fashion",
-            "slug": "fashion",
-            "description": "Tailored silhouettes and refined everyday wardrobe staples.",
-            "image": "/static/images/prod-blazer.jpg",
-            "subcategories": json.dumps(["Outerwear & Tailoring", "Footwear", "Everyday Essentials"]),
-        },
-        {
-            "name": "Home & Living",
-            "slug": "home-living",
-            "description": "Architectural lighting, ceramics, and tactile textiles for calm spaces.",
-            "image": "/static/images/prod-lamp.svg",
-            "subcategories": json.dumps(["Architectural Lighting", "Ceramics", "Textiles"]),
-        },
-        {
-            "name": "Accessories",
-            "slug": "accessories",
-            "description": "Structured leather carryalls, eyewear, and thoughtful finishing touches.",
-            "image": "/static/images/prod-tote.jpg",
-            "subcategories": json.dumps(["Leather Carryalls", "Eyewear"]),
-        },
-        {
-            "name": "Beauty",
-            "slug": "beauty",
-            "description": "Clean botanical formulations and elevated daily self-care rituals.",
-            "image": "/static/images/prod-serum.jpg",
-            "subcategories": json.dumps(["Botanical Skincare", "Home Fragrance"]),
-        },
-    ]
+    raw_catalog = load_verified_catalog_records()
+    first_img_by_cat: dict[str, str] = {}
+    for rec in raw_catalog:
+        c = rec.get("category")
+        if c and c not in first_img_by_cat and rec.get("image"):
+            first_img_by_cat[c] = rec["image"]
 
-    if Category.query.count() == 0:
-        for cat in default_categories:
-            db.session.add(Category(**cat))
-        db.session.commit()
-    else:
-        for cat in default_categories:
-            existing_cat = Category.query.filter_by(name=cat["name"]).first()
-            if existing_cat and not existing_cat.subcategories:
-                existing_cat.subcategories = cat["subcategories"]
-        db.session.commit()
+    # Upgrade legacy category rows cleanly to the 25 canonical categories without breaking products
+    canonical_names = {s["name"] for s in CATEGORY_SPECS}
+    existing_cats = {c.name: c for c in Category.query.all()}
+    for old_name, new_name in CATEGORY_ALIASES.items():
+        for existing_key, cat_obj in list(existing_cats.items()):
+            if existing_key.lower() == old_name.lower() and new_name not in existing_cats:
+                cat_obj.name = new_name
+                existing_cats[new_name] = existing_cats.pop(existing_key)
 
-    # Seed default admin and demo customer if no users exist
+    # Remove stale legacy categories that were consolidated (only Category metadata rows, never products)
+    for cname, cat_obj in list(existing_cats.items()):
+        if cname not in canonical_names:
+            db.session.delete(cat_obj)
+            existing_cats.pop(cname, None)
+    db.session.flush()
+
+    for spec in CATEGORY_SPECS:
+        sub_json = json.dumps(spec["subcategories"])
+        real_cat_img = first_img_by_cat.get(spec["name"]) or spec["fallback_image"]
+        if spec["name"] not in existing_cats:
+            db.session.add(
+                Category(
+                    name=spec["name"],
+                    slug=spec["slug"],
+                    description=spec["description"],
+                    image=real_cat_img,
+                    subcategories=sub_json,
+                )
+            )
+        else:
+            cat_obj = existing_cats[spec["name"]]
+            cat_obj.slug = spec["slug"]
+            cat_obj.description = spec["description"]
+            cat_obj.image = real_cat_img
+            cat_obj.subcategories = sub_json
+    db.session.commit()
+
+    # Seed default admin and demo customer if no users exist (preserving all existing users)
     if User.query.count() == 0:
         admin_name = os.getenv("ADMIN_NAME", "Velora Admin")
         admin_email = os.getenv("ADMIN_EMAIL", "admin@velora.com").lower()
@@ -145,6 +227,10 @@ def init_db_and_seed() -> None:
             name=admin_name,
             email=admin_email,
             role="admin",
+            phone="+919876500000",
+            mobile_number="+919876500000",
+            is_mobile_verified=True,
+            is_active=True,
             loyalty_points=500,
         )
         admin.set_password(admin_password)
@@ -154,696 +240,574 @@ def init_db_and_seed() -> None:
             name="Aarav Mehta",
             email="customer@velora.com",
             role="customer",
-            phone="+1 555 234 5678",
+            phone="+919876500001",
+            mobile_number="+919876500001",
+            is_mobile_verified=True,
+            sms_opt_in=True,
+            is_active=True,
             loyalty_points=250,
         )
         demo_customer.set_password("Customer@2026")
         db.session.add(demo_customer)
         db.session.commit()
+    else:
+        # Ensure existing seeded demo accounts keep valid Indian mobile numbers if unset
+        adm = User.query.filter_by(role="admin").first()
+        if adm and not adm.mobile_number:
+            adm.mobile_number = "+919876500000"
+            adm.phone = adm.phone or "+919876500000"
+            adm.is_mobile_verified = True
+            adm.is_active = True
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        if cust and not cust.mobile_number:
+            cust.mobile_number = "+919876500001"
+            cust.phone = "+919876500001"
+            cust.is_mobile_verified = True
+            cust.is_active = True
+        db.session.commit()
 
-    flash_end = datetime.now(timezone.utc) + timedelta(hours=36)
+    flash_end = datetime.now(timezone.utc) + timedelta(hours=48)
 
-    # Curated catalogue products (30 products across all 5 categories — idempotent by name)
-    sample_products = [
-            {
-                "name": "Velora Studio ANC Wireless Headphones",
-                "description": (
-                    "Custom 40mm dynamic drivers, adaptive hybrid active noise cancellation, "
-                    "38-hour battery life, and anodized aluminum earcups wrapped in breathable lambskin."
-                ),
-                "price": 249.00,
-                "original_price": 299.00,
-                "image": "/static/images/prod-headphones.jpg",
-                "gallery_images": json.dumps([
-                    "/static/images/prod-headphones.jpg",
-                    "/static/images/prod-speaker.jpg",
-                    "/static/images/prod-smartwatch.jpg",
-                ]),
-                "category": "Electronics",
-                "subcategory": "Headphones & Audio",
-                "variants": json.dumps({"colors": ["Midnight Navy", "Warm Silver", "Matte Charcoal"], "sizes": ["Standard"]}),
-                "stock": 24,
-                "rating": 4.9,
-                "review_count": 142,
-                "is_featured": True,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": True,
-                "flash_sale_price": 199.00,
-                "flash_sale_ends_at": flash_end,
-            },
-            {
-                "name": "Chrono Titanium Smartwatch",
-                "description": (
-                    "Grade-5 brushed titanium bezel, sapphire crystal OLED display, continuous biometric "
-                    "telemetry, and a midnight navy fluoroelastomer strap built for effortless all-day wear."
-                ),
-                "price": 329.00,
-                "original_price": 379.00,
-                "image": "/static/images/prod-smartwatch.jpg",
-                "gallery_images": json.dumps([
-                    "/static/images/prod-smartwatch.jpg",
-                    "/static/images/prod-headphones.jpg",
-                ]),
-                "category": "Electronics",
-                "subcategory": "Smart Wearables",
-                "variants": json.dumps({"colors": ["Midnight Navy", "Titanium"], "sizes": ["41mm", "45mm"]}),
-                "stock": 18,
-                "rating": 4.8,
-                "review_count": 96,
-                "is_featured": True,
-                "is_new_arrival": True,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Aura 360 Acoustic Smart Speaker",
-                "description": (
-                    "Room-calibrating omnidirectional sound wrapped in acoustic merino weave and "
-                    "precision-milled aluminum. Supports lossless AirPlay and multi-room sync."
-                ),
-                "price": 179.00,
-                "original_price": None,
-                "image": "/static/images/prod-speaker.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-speaker.jpg", "/static/images/prod-lamp.svg"]),
-                "category": "Electronics",
-                "subcategory": "Acoustic Speakers",
-                "variants": json.dumps({"colors": ["Charcoal Weave", "Warm Stone"], "sizes": ["Compact"]}),
-                "stock": 30,
-                "rating": 4.7,
-                "review_count": 64,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": True,
-                "flash_sale_price": 149.00,
-                "flash_sale_ends_at": flash_end,
-            },
-            {
-                "name": "Pulse Pro Wireless ANC Earbuds",
-                "description": "Pocket-sized charging case with spatial audio, dual beamforming mics, and 30 hours of combined playback.",
-                "price": 145.00,
-                "original_price": 175.00,
-                "image": "/static/images/prod-earbuds.svg",
-                "gallery_images": json.dumps(["/static/images/prod-earbuds.svg", "/static/images/prod-headphones.jpg"]),
-                "category": "Electronics",
-                "subcategory": "Headphones & Audio",
-                "variants": json.dumps({"colors": ["Charcoal Coral", "Warm Ivory"], "sizes": ["Standard"]}),
-                "stock": 36,
-                "rating": 4.8,
-                "review_count": 88,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "KeyCraft Wireless Mechanical Keyboard",
-                "description": "Low-profile aluminum mechanical keyboard with tactile warm-peach switches, tri-mode Bluetooth, and USB-C fast charging.",
-                "price": 159.00,
-                "original_price": 189.00,
-                "image": "/static/images/prod-keyboard.svg",
-                "gallery_images": json.dumps(["/static/images/prod-keyboard.svg"]),
-                "category": "Electronics",
-                "subcategory": "Smart Wearables",
-                "variants": json.dumps({"colors": ["Coral Cream", "Graphite"], "sizes": ["75% Compact"]}),
-                "stock": 21,
-                "rating": 4.9,
-                "review_count": 57,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "PaperLite 7-Inch Warm E-Reader",
-                "description": "Glare-free 300 PPI E-Ink display with adjustable warm-amber frontlight and weeks-long battery life.",
-                "price": 189.00,
-                "original_price": None,
-                "image": "/static/images/prod-ereader.svg",
-                "gallery_images": json.dumps(["/static/images/prod-ereader.svg"]),
-                "category": "Electronics",
-                "subcategory": "Smart Wearables",
-                "variants": json.dumps({"colors": ["Charcoal Matte", "Sandstone"], "sizes": ["32 GB"]}),
-                "stock": 17,
-                "rating": 4.8,
-                "review_count": 44,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Tailored Midnight Wool-Blend Blazer",
-                "description": (
-                    "Single-breasted architectural cut crafted from Italian virgin wool blend with "
-                    "breathable cupro lining, horn buttons, and wrinkle-resistant drape."
-                ),
-                "price": 215.00,
-                "original_price": 260.00,
-                "image": "/static/images/prod-blazer.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-blazer.jpg", "/static/images/prod-tote.jpg"]),
-                "category": "Fashion",
-                "subcategory": "Outerwear & Tailoring",
-                "variants": json.dumps({"colors": ["Midnight Navy", "Espresso"], "sizes": ["S", "M", "L", "XL"]}),
-                "stock": 15,
-                "rating": 4.9,
-                "review_count": 83,
-                "is_featured": True,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Atelier Full-Grain Leather Sneakers",
-                "description": (
-                    "Hand-stitched Italian calfskin uppers paired with a cushioned OrthoLite footbed "
-                    "and minimal tonal Margom rubber cupsole in warm ivory."
-                ),
-                "price": 165.00,
-                "original_price": None,
-                "image": "/static/images/prod-sneakers.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-sneakers.jpg", "/static/images/prod-blazer.jpg"]),
-                "category": "Fashion",
-                "subcategory": "Footwear",
-                "variants": json.dumps({"colors": ["Warm Ivory", "Sandstone"], "sizes": ["UK 7", "UK 8", "UK 9", "UK 10"]}),
-                "stock": 28,
-                "rating": 4.8,
-                "review_count": 119,
-                "is_featured": True,
-                "is_new_arrival": True,
-                "is_best_seller": True,
-                "is_flash_sale": True,
-                "flash_sale_price": 135.00,
-                "flash_sale_ends_at": flash_end,
-            },
-            {
-                "name": "Cashmere Touch Crewneck Sweater",
-                "description": "Featherlight combed cotton-cashmere knit with ribbed cuffs and a relaxed modern drape in soft peach.",
-                "price": 118.00,
-                "original_price": 140.00,
-                "image": "/static/images/prod-knitwear.svg",
-                "gallery_images": json.dumps(["/static/images/prod-knitwear.svg"]),
-                "category": "Fashion",
-                "subcategory": "Everyday Essentials",
-                "variants": json.dumps({"colors": ["Soft Peach", "Cream", "Charcoal"], "sizes": ["S", "M", "L", "XL"]}),
-                "stock": 32,
-                "rating": 4.8,
-                "review_count": 69,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Pleated Linen-Blend Tailored Trousers",
-                "description": "Breathable European flax and viscose tailored trousers with concealed waist tabs and crisp front pleats.",
-                "price": 124.00,
-                "original_price": None,
-                "image": "/static/images/prod-trousers.svg",
-                "gallery_images": json.dumps(["/static/images/prod-trousers.svg"]),
-                "category": "Fashion",
-                "subcategory": "Outerwear & Tailoring",
-                "variants": json.dumps({"colors": ["Charcoal", "Sandstone"], "sizes": ["30", "32", "34", "36"]}),
-                "stock": 25,
-                "rating": 4.7,
-                "review_count": 41,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Suede Minimalist Chelsea Boots",
-                "description": "Water-repellent Italian suede ankle boots built on a lightweight Blake-stitched crepe sole.",
-                "price": 225.00,
-                "original_price": 265.00,
-                "image": "/static/images/prod-sneakers.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-sneakers.jpg"]),
-                "category": "Fashion",
-                "subcategory": "Footwear",
-                "variants": json.dumps({"colors": ["Espresso", "Warm Sand"], "sizes": ["UK 7", "UK 8", "UK 9", "UK 10"]}),
-                "stock": 14,
-                "rating": 4.9,
-                "review_count": 53,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Organic Supima Oversized Tee",
-                "description": "260 GSM extra-long-staple Supima cotton tee enzyme-washed for an ultra-smooth handfeel.",
-                "price": 46.00,
-                "original_price": None,
-                "image": "/static/images/prod-knitwear.svg",
-                "gallery_images": json.dumps(["/static/images/prod-knitwear.svg"]),
-                "category": "Fashion",
-                "subcategory": "Everyday Essentials",
-                "variants": json.dumps({"colors": ["Warm Cream", "Coral", "Charcoal"], "sizes": ["S", "M", "L", "XL"]}),
-                "stock": 60,
-                "rating": 4.8,
-                "review_count": 112,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Lumiere Cordless Alabaster Table Lamp",
-                "description": (
-                    "Three-stage touch dimming, 2700K warm architectural glow, matte-black spun aluminum "
-                    "base, and up to 48 hours of portable ambient illumination."
-                ),
-                "price": 138.00,
-                "original_price": 165.00,
-                "image": "/static/images/prod-lamp.svg",
-                "gallery_images": json.dumps(["/static/images/prod-lamp.svg", "/static/images/prod-vase.svg"]),
-                "category": "Home & Living",
-                "subcategory": "Architectural Lighting",
-                "variants": json.dumps({"colors": ["Warm Alabaster", "Smoked Bronze"], "sizes": ["Tabletop"]}),
-                "stock": 22,
-                "rating": 4.9,
-                "review_count": 71,
-                "is_featured": True,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Kyoto Fluted Ceramic Vase Duo",
-                "description": (
-                    "Kiln-fired matte stoneware vessels with subtle vertical fluting. Designed to elevate "
-                    "dried botanicals or stand alone as minimalist sculptural accents."
-                ),
-                "price": 78.00,
-                "original_price": None,
-                "image": "/static/images/prod-vase.svg",
-                "gallery_images": json.dumps(["/static/images/prod-vase.svg", "/static/images/prod-candle.jpg"]),
-                "category": "Home & Living",
-                "subcategory": "Ceramics",
-                "variants": json.dumps({"colors": ["Matte Ivory", "Clay Peach"], "sizes": ["Set of 2"]}),
-                "stock": 40,
-                "rating": 4.7,
-                "review_count": 52,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Nordic Organic Waffle Throw Blanket",
-                "description": (
-                    "GOTS-certified long-staple organic cotton loomed in a deep honeycomb weave. "
-                    "Pre-washed for cloud-soft texture in deep navy and cream."
-                ),
-                "price": 94.00,
-                "original_price": 115.00,
-                "image": "/static/images/prod-throw.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-throw.jpg", "/static/images/prod-lamp.svg"]),
-                "category": "Home & Living",
-                "subcategory": "Textiles",
-                "variants": json.dumps({"colors": ["Navy & Cream", "Warm Coral"], "sizes": ["Throw (50x70 in)"]}),
-                "stock": 35,
-                "rating": 4.8,
-                "review_count": 88,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Artisan Porcelain Pour-Over Mug Set",
-                "description": "Double-glazed matte stoneware mugs with ergonomic coral-accent handles. Dishwasher and microwave safe.",
-                "price": 54.00,
-                "original_price": 68.00,
-                "image": "/static/images/prod-mug.svg",
-                "gallery_images": json.dumps(["/static/images/prod-mug.svg"]),
-                "category": "Home & Living",
-                "subcategory": "Ceramics",
-                "variants": json.dumps({"colors": ["Warm Cream & Coral", "Sandstone"], "sizes": ["Set of 2", "Set of 4"]}),
-                "stock": 42,
-                "rating": 4.9,
-                "review_count": 65,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Belgian Washed Linen Cushion Pair",
-                "description": "Stonewashed Belgian flax pillow covers with concealed brass zips and plush ethically sourced inserts.",
-                "price": 72.00,
-                "original_price": None,
-                "image": "/static/images/prod-throw.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-throw.jpg"]),
-                "category": "Home & Living",
-                "subcategory": "Textiles",
-                "variants": json.dumps({"colors": ["Soft Peach", "Oatmeal"], "sizes": ["20x20 in"]}),
-                "stock": 29,
-                "rating": 4.7,
-                "review_count": 38,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Halo Brass & Opal Wall Sconce",
-                "description": "Warm 2700K diffused opal glass sphere mounted on brushed brass for serene bedside or hallway glow.",
-                "price": 152.00,
-                "original_price": 180.00,
-                "image": "/static/images/prod-lamp.svg",
-                "gallery_images": json.dumps(["/static/images/prod-lamp.svg"]),
-                "category": "Home & Living",
-                "subcategory": "Architectural Lighting",
-                "variants": json.dumps({"colors": ["Brushed Brass", "Matte Black"], "sizes": ["Standard"]}),
-                "stock": 16,
-                "rating": 4.8,
-                "review_count": 31,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Solstice Pebble-Leather Everyday Tote",
-                "description": (
-                    "Vegetable-tanned full-grain pebble leather structured tote featuring a padded 14-inch "
-                    "laptop sleeve, magnetic brass closure, and detachable crossbody strap."
-                ),
-                "price": 195.00,
-                "original_price": 230.00,
-                "image": "/static/images/prod-tote.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-tote.jpg", "/static/images/prod-sunglasses.jpg"]),
-                "category": "Accessories",
-                "subcategory": "Leather Carryalls",
-                "variants": json.dumps({"colors": ["Cognac", "Espresso"], "sizes": ["14-inch"]}),
-                "stock": 19,
-                "rating": 4.9,
-                "review_count": 107,
-                "is_featured": True,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": True,
-                "flash_sale_price": 159.00,
-                "flash_sale_ends_at": flash_end,
-            },
-            {
-                "name": "Riviera Acetate & Titanium Sunglasses",
-                "description": (
-                    "Hand-polished Mazzucchelli tortoiseshell frames with polarized UV400 CR-39 lenses "
-                    "and lightweight brushed-gold titanium nose bridge."
-                ),
-                "price": 128.00,
-                "original_price": None,
-                "image": "/static/images/prod-sunglasses.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-sunglasses.jpg", "/static/images/prod-tote.jpg"]),
-                "category": "Accessories",
-                "subcategory": "Eyewear",
-                "variants": json.dumps({"colors": ["Tortoiseshell Gold", "Classic Amber"], "sizes": ["Medium"]}),
-                "stock": 26,
-                "rating": 4.7,
-                "review_count": 49,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Voyager Weatherproof Commuter Backpack",
-                "description": "18L recycled ballistic nylon backpack with suspended 16-inch laptop vault and coral anodized hardware.",
-                "price": 168.00,
-                "original_price": 195.00,
-                "image": "/static/images/prod-backpack.svg",
-                "gallery_images": json.dumps(["/static/images/prod-backpack.svg"]),
-                "category": "Accessories",
-                "subcategory": "Leather Carryalls",
-                "variants": json.dumps({"colors": ["Warm Coral", "Charcoal"], "sizes": ["18L"]}),
-                "stock": 24,
-                "rating": 4.9,
-                "review_count": 76,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "RFID Slim Full-Grain Cardholder",
-                "description": "Hand-burnished slim leather card wallet holding up to 8 cards plus folded bills with RFID shielding.",
-                "price": 58.00,
-                "original_price": 70.00,
-                "image": "/static/images/prod-wallet.svg",
-                "gallery_images": json.dumps(["/static/images/prod-wallet.svg"]),
-                "category": "Accessories",
-                "subcategory": "Leather Carryalls",
-                "variants": json.dumps({"colors": ["Charcoal Gold", "Espresso"], "sizes": ["Slim"]}),
-                "stock": 48,
-                "rating": 4.8,
-                "review_count": 94,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Nordic Blue-Light Titanium Glasses",
-                "description": "Featherweight 14g Japanese titanium frames fitted with anti-reflective blue-light filtering lenses.",
-                "price": 112.00,
-                "original_price": None,
-                "image": "/static/images/prod-sunglasses.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-sunglasses.jpg"]),
-                "category": "Accessories",
-                "subcategory": "Eyewear",
-                "variants": json.dumps({"colors": ["Brushed Gold", "Matte Black"], "sizes": ["Medium"]}),
-                "stock": 31,
-                "rating": 4.7,
-                "review_count": 42,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Nomad Leather Tech Organizer Folio",
-                "description": "Structured zip folio with elastic loops for chargers, cables, SSDs, and Apple Pencil.",
-                "price": 84.00,
-                "original_price": 98.00,
-                "image": "/static/images/prod-wallet.svg",
-                "gallery_images": json.dumps(["/static/images/prod-wallet.svg"]),
-                "category": "Accessories",
-                "subcategory": "Leather Carryalls",
-                "variants": json.dumps({"colors": ["Cognac", "Charcoal"], "sizes": ["Compact"]}),
-                "stock": 27,
-                "rating": 4.8,
-                "review_count": 51,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Botanical Renewal Hyaluronic Serum",
-                "description": (
-                    "Multi-molecular hyaluronic acid infused with cold-pressed squalane and niacinamide "
-                    "in UV-shielded frosted glass for visibly luminous, hydrated skin."
-                ),
-                "price": 68.00,
-                "original_price": 82.00,
-                "image": "/static/images/prod-serum.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-serum.jpg", "/static/images/prod-candle.jpg"]),
-                "category": "Beauty",
-                "subcategory": "Botanical Skincare",
-                "variants": json.dumps({"colors": ["Botanical Gold"], "sizes": ["30 ml", "50 ml"]}),
-                "stock": 45,
-                "rating": 4.9,
-                "review_count": 134,
-                "is_featured": True,
-                "is_new_arrival": True,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Cedar & Bergamot Atelier Candle",
-                "description": (
-                    "Small-batch coconut-soy wax blend hand-poured into smoked amber glass with notes of "
-                    "Atlas cedarwood, Sicilian bergamot, and white vetiver. 60-hour clean burn."
-                ),
-                "price": 48.00,
-                "original_price": None,
-                "image": "/static/images/prod-candle.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-candle.jpg", "/static/images/prod-serum.jpg"]),
-                "category": "Beauty",
-                "subcategory": "Home Fragrance",
-                "variants": json.dumps({"colors": ["Smoked Amber"], "sizes": ["220g", "380g"]}),
-                "stock": 50,
-                "rating": 4.8,
-                "review_count": 61,
-                "is_featured": True,
-                "is_new_arrival": False,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Neroli & Rosewater Balancing Mist",
-                "description": "Steam-distilled organic neroli blossom and Damascus rosewater facial mist to refresh skin anytime.",
-                "price": 38.00,
-                "original_price": 45.00,
-                "image": "/static/images/prod-mist.svg",
-                "gallery_images": json.dumps(["/static/images/prod-mist.svg"]),
-                "category": "Beauty",
-                "subcategory": "Botanical Skincare",
-                "variants": json.dumps({"colors": ["Soft Peach Glass"], "sizes": ["100 ml"]}),
-                "stock": 55,
-                "rating": 4.8,
-                "review_count": 73,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Ceramide Barrier Whipped Moisturizer",
-                "description": "Rich yet weightless daily cream fortified with plant ceramides, oat extract, and vitamin E.",
-                "price": 56.00,
-                "original_price": None,
-                "image": "/static/images/prod-cream.svg",
-                "gallery_images": json.dumps(["/static/images/prod-cream.svg"]),
-                "category": "Beauty",
-                "subcategory": "Botanical Skincare",
-                "variants": json.dumps({"colors": ["Coral Jar"], "sizes": ["50 ml", "100 ml"]}),
-                "stock": 38,
-                "rating": 4.9,
-                "review_count": 91,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": True,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Sandalwood & Fig Reed Diffuser",
-                "description": "Alcohol-free botanical room diffuser blending Mysore sandalwood, wild fig leaf, and warm amber.",
-                "price": 62.00,
-                "original_price": 75.00,
-                "image": "/static/images/prod-candle.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-candle.jpg"]),
-                "category": "Beauty",
-                "subcategory": "Home Fragrance",
-                "variants": json.dumps({"colors": ["Amber Vessel"], "sizes": ["200 ml"]}),
-                "stock": 34,
-                "rating": 4.8,
-                "review_count": 47,
-                "is_featured": False,
-                "is_new_arrival": False,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
-            {
-                "name": "Vitamin C Brightening Eye Elixir",
-                "description": "Cooling ceramic-tip eye serum with stabilized Kakadu plum vitamin C and caffeine.",
-                "price": 44.00,
-                "original_price": None,
-                "image": "/static/images/prod-serum.jpg",
-                "gallery_images": json.dumps(["/static/images/prod-serum.jpg"]),
-                "category": "Beauty",
-                "subcategory": "Botanical Skincare",
-                "variants": json.dumps({"colors": ["Frosted Amber"], "sizes": ["15 ml"]}),
-                "stock": 41,
-                "rating": 4.7,
-                "review_count": 58,
-                "is_featured": False,
-                "is_new_arrival": True,
-                "is_best_seller": False,
-                "is_flash_sale": False,
-            },
+    # Pull two dedicated real photos from Home & Kitchen so flagship #6 & #7 have genuine photos
+    hk_photos = [r["image"] for r in raw_catalog if r.get("category") == "Home & Kitchen"]
+    lamp_real_img = hk_photos[0] if len(hk_photos) > 0 else "/static/images/prod-throw.jpg"
+    vase_real_img = hk_photos[1] if len(hk_photos) > 1 else "/static/images/prod-candle.jpg"
+
+    # Seed original flagship products in base INR pricing (preserving IDs 1..12) + full 25-category catalog
+    flagship_products = [
+        {
+            "name": "Velora Studio ANC Wireless Headphones",
+            "description": (
+                "Custom 40mm dynamic drivers, adaptive hybrid active noise cancellation, "
+                "38-hour battery life, and anodized aluminum earcups wrapped in breathable lambskin."
+            ),
+            "price": 19999.00,
+            "original_price": 24999.00,
+            "image": "/static/images/prod-headphones.jpg",
+            "gallery_images": json.dumps([
+                "/static/images/prod-headphones.jpg",
+                "/static/images/prod-speaker.jpg",
+                "/static/images/prod-smartwatch.jpg",
+            ]),
+            "category": "Electronics",
+            "subcategory": "Headphones & Audio",
+            "variants": json.dumps({"colors": ["Midnight Navy", "Warm Silver", "Matte Charcoal"], "sizes": ["Standard"]}),
+            "stock": 24,
+            "rating": 4.9,
+            "review_count": 142,
+            "is_featured": True,
+            "is_new_arrival": False,
+            "is_best_seller": True,
+            "is_flash_sale": True,
+            "flash_sale_price": 15999.00,
+            "flash_sale_ends_at": flash_end,
+        },
+        {
+            "name": "Chrono Titanium Smartwatch",
+            "description": (
+                "Grade-5 brushed titanium bezel, sapphire crystal OLED display, continuous biometric "
+                "telemetry, and a midnight navy fluoroelastomer strap built for effortless all-day wear."
+            ),
+            "price": 24999.00,
+            "original_price": 28999.00,
+            "image": "/static/images/prod-smartwatch.jpg",
+            "gallery_images": json.dumps([
+                "/static/images/prod-smartwatch.jpg",
+                "/static/images/prod-headphones.jpg",
+            ]),
+            "category": "Watches",
+            "subcategory": "Smart Wearables",
+            "variants": json.dumps({"colors": ["Midnight Navy", "Titanium"], "sizes": ["41mm", "45mm"]}),
+            "stock": 18,
+            "rating": 4.8,
+            "review_count": 96,
+            "is_featured": True,
+            "is_new_arrival": True,
+            "is_best_seller": True,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Aura 360 Acoustic Smart Speaker",
+            "description": (
+                "Room-calibrating omnidirectional sound wrapped in acoustic merino weave and "
+                "precision-milled aluminum. Supports lossless AirPlay and multi-room sync."
+            ),
+            "price": 14499.00,
+            "original_price": None,
+            "image": "/static/images/prod-speaker.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-speaker.jpg", "/static/images/prod-headphones.jpg"]),
+            "category": "Electronics",
+            "subcategory": "Smart Speakers",
+            "variants": json.dumps({"colors": ["Charcoal Weave", "Warm Stone"], "sizes": ["Compact"]}),
+            "stock": 30,
+            "rating": 4.7,
+            "review_count": 64,
+            "is_featured": False,
+            "is_new_arrival": True,
+            "is_best_seller": False,
+            "is_flash_sale": True,
+            "flash_sale_price": 11999.00,
+            "flash_sale_ends_at": flash_end,
+        },
+        {
+            "name": "Tailored Midnight Wool-Blend Blazer",
+            "description": (
+                "Single-breasted architectural cut crafted from Italian virgin wool blend with "
+                "breathable cupro lining, horn buttons, and wrinkle-resistant drape."
+            ),
+            "price": 11999.00,
+            "original_price": 14999.00,
+            "image": "/static/images/prod-blazer.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-blazer.jpg", "/static/images/prod-tote.jpg"]),
+            "category": "Men's Fashion",
+            "subcategory": "Blazers",
+            "variants": json.dumps({"colors": ["Midnight Navy", "Espresso"], "sizes": ["S", "M", "L", "XL"]}),
+            "stock": 15,
+            "rating": 4.9,
+            "review_count": 83,
+            "is_featured": True,
+            "is_new_arrival": False,
+            "is_best_seller": True,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Atelier Full-Grain Leather Sneakers",
+            "description": (
+                "Hand-stitched Italian calfskin uppers paired with a cushioned OrthoLite footbed "
+                "and minimal tonal Margom rubber cupsole in warm ivory."
+            ),
+            "price": 8999.00,
+            "original_price": None,
+            "image": "/static/images/prod-sneakers.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-sneakers.jpg", "/static/images/prod-blazer.jpg"]),
+            "category": "Shoes & Footwear",
+            "subcategory": "Sneakers",
+            "variants": json.dumps({"colors": ["Warm Ivory", "Sandstone"], "sizes": ["UK 7", "UK 8", "UK 9", "UK 10"]}),
+            "stock": 28,
+            "rating": 4.8,
+            "review_count": 119,
+            "is_featured": True,
+            "is_new_arrival": True,
+            "is_best_seller": True,
+            "is_flash_sale": True,
+            "flash_sale_price": 7499.00,
+            "flash_sale_ends_at": flash_end,
+        },
+        {
+            "name": "Lumiere Cordless Alabaster Table Lamp",
+            "description": (
+                "Three-stage touch dimming, 2700K warm architectural glow, matte-black spun aluminum "
+                "base, and up to 48 hours of portable ambient illumination."
+            ),
+            "price": 7499.00,
+            "original_price": 8999.00,
+            "image": lamp_real_img,
+            "gallery_images": json.dumps([lamp_real_img, vase_real_img]),
+            "category": "Home & Kitchen",
+            "subcategory": "Decor & Lighting",
+            "variants": json.dumps({"colors": ["Warm Alabaster", "Smoked Bronze"], "sizes": ["Tabletop"]}),
+            "stock": 22,
+            "rating": 4.9,
+            "review_count": 71,
+            "is_featured": True,
+            "is_new_arrival": True,
+            "is_best_seller": False,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Kyoto Fluted Ceramic Vase Duo",
+            "description": (
+                "Kiln-fired matte stoneware vessels with subtle vertical fluting. Designed to elevate "
+                "dried botanicals or stand alone as minimalist sculptural accents."
+            ),
+            "price": 3999.00,
+            "original_price": None,
+            "image": vase_real_img,
+            "gallery_images": json.dumps([vase_real_img, "/static/images/prod-candle.jpg"]),
+            "category": "Home & Kitchen",
+            "subcategory": "Tableware",
+            "variants": json.dumps({"colors": ["Matte Ivory", "Clay Peach"], "sizes": ["Set of 2"]}),
+            "stock": 40,
+            "rating": 4.7,
+            "review_count": 52,
+            "is_featured": False,
+            "is_new_arrival": True,
+            "is_best_seller": False,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Nordic Organic Waffle Throw Blanket",
+            "description": (
+                "GOTS-certified long-staple organic cotton loomed in a deep honeycomb weave. "
+                "Pre-washed for cloud-soft texture in deep navy and cream."
+            ),
+            "price": 4999.00,
+            "original_price": 6499.00,
+            "image": "/static/images/prod-throw.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-throw.jpg", lamp_real_img]),
+            "category": "Home & Kitchen",
+            "subcategory": "Home Linens",
+            "variants": json.dumps({"colors": ["Navy & Cream", "Warm Coral"], "sizes": ["Throw (50x70 in)"]}),
+            "stock": 35,
+            "rating": 4.8,
+            "review_count": 88,
+            "is_featured": False,
+            "is_new_arrival": False,
+            "is_best_seller": True,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Solstice Pebble-Leather Everyday Tote",
+            "description": (
+                "Vegetable-tanned full-grain pebble leather structured tote featuring a padded 14-inch "
+                "laptop sleeve, magnetic brass closure, and detachable crossbody strap."
+            ),
+            "price": 9999.00,
+            "original_price": 12499.00,
+            "image": "/static/images/prod-tote.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-tote.jpg", "/static/images/prod-sunglasses.jpg"]),
+            "category": "Travel Accessories",
+            "subcategory": "Totes & Duffels",
+            "variants": json.dumps({"colors": ["Cognac", "Espresso"], "sizes": ["14-inch"]}),
+            "stock": 19,
+            "rating": 4.9,
+            "review_count": 107,
+            "is_featured": True,
+            "is_new_arrival": False,
+            "is_best_seller": True,
+            "is_flash_sale": True,
+            "flash_sale_price": 8499.00,
+            "flash_sale_ends_at": flash_end,
+        },
+        {
+            "name": "Riviera Acetate & Titanium Sunglasses",
+            "description": (
+                "Hand-polished Mazzucchelli tortoiseshell frames with polarized UV400 CR-39 lenses "
+                "and lightweight brushed-gold titanium nose bridge."
+            ),
+            "price": 6499.00,
+            "original_price": None,
+            "image": "/static/images/prod-sunglasses.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-sunglasses.jpg", "/static/images/prod-tote.jpg"]),
+            "category": "Fashion",
+            "subcategory": "Sunglasses",
+            "variants": json.dumps({"colors": ["Tortoiseshell Gold", "Classic Amber"], "sizes": ["Medium"]}),
+            "stock": 26,
+            "rating": 4.7,
+            "review_count": 49,
+            "is_featured": False,
+            "is_new_arrival": True,
+            "is_best_seller": False,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Botanical Renewal Hyaluronic Serum",
+            "description": (
+                "Multi-molecular hyaluronic acid infused with cold-pressed squalane and niacinamide "
+                "in UV-shielded frosted glass for visibly luminous, hydrated skin."
+            ),
+            "price": 2499.00,
+            "original_price": 2999.00,
+            "image": "/static/images/prod-serum.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-serum.jpg", "/static/images/prod-candle.jpg"]),
+            "category": "Beauty & Personal Care",
+            "subcategory": "Skincare",
+            "variants": json.dumps({"colors": ["Botanical Gold"], "sizes": ["30 ml", "50 ml"]}),
+            "stock": 45,
+            "rating": 4.9,
+            "review_count": 134,
+            "is_featured": True,
+            "is_new_arrival": True,
+            "is_best_seller": True,
+            "is_flash_sale": False,
+        },
+        {
+            "name": "Cedar & Bergamot Atelier Candle",
+            "description": (
+                "Small-batch coconut-soy wax blend hand-poured into smoked amber glass with notes of "
+                "Atlas cedarwood, Sicilian bergamot, and white vetiver. 60-hour clean burn."
+            ),
+            "price": 1799.00,
+            "original_price": None,
+            "image": "/static/images/prod-candle.jpg",
+            "gallery_images": json.dumps(["/static/images/prod-candle.jpg", "/static/images/prod-serum.jpg"]),
+            "category": "Beauty & Personal Care",
+            "subcategory": "Fragrances",
+            "variants": json.dumps({"colors": ["Smoked Amber"], "sizes": ["220g", "380g"]}),
+            "stock": 50,
+            "rating": 4.8,
+            "review_count": 61,
+            "is_featured": True,
+            "is_new_arrival": False,
+            "is_best_seller": False,
+            "is_flash_sale": False,
+        },
     ]
 
-    existing_names = {row[0] for row in db.session.query(Product.name).all()}
-    added_any = False
-    for item in sample_products:
-        if item["name"] not in existing_names:
-            db.session.add(Product(**item))
-            added_any = True
-    if added_any:
-        db.session.commit()
-    else:
-        # Enrich existing products in velora_db that don't yet have gallery/variants/flash-sale metadata
-        flash_names = {
-            "Velora Studio ANC Wireless Headphones": 199.00,
-            "Aura 360 Acoustic Smart Speaker": 149.00,
-            "Atelier Full-Grain Leather Sneakers": 135.00,
-            "Solstice Pebble-Leather Everyday Tote": 159.00,
-        }
-        subcat_map = {
-            "Electronics": "Headphones & Audio",
-            "Fashion": "Everyday Essentials",
-            "Home & Living": "Architectural Lighting",
-            "Accessories": "Leather Carryalls",
-            "Beauty": "Botanical Skincare",
-        }
-        for p in Product.query.all():
-            if not p.subcategory:
-                p.subcategory = subcat_map.get(p.category, p.category)
-            if not p.gallery_images:
-                p.gallery_images = json.dumps([p.image])
-            if not p.variants:
-                p.variants = json.dumps({"colors": ["Signature", "Warm Ivory"], "sizes": ["Standard"]})
-            if p.name in flash_names and not p.is_flash_sale:
-                p.is_flash_sale = True
-                p.flash_sale_price = flash_names[p.name]
-                p.flash_sale_ends_at = flash_end
+    used_images: set[str] = {lamp_real_img, vase_real_img}
+    existing_by_name = {p.name: p for p in Product.query.all()}
+    to_insert: list[Product] = []
+
+    # 1. Upsert flagship 1..12 products cleanly in-place (with honest ratings & brand metadata)
+    for idx_f, item in enumerate(flagship_products):
+        used_images.add(item["image"])
+        item_copy = dict(item)
+        item_copy.setdefault("brand", "VELORA Studio")
+        item_copy.setdefault("manufacturer", "VELORA Design House")
+        item_copy.setdefault("sku", f"VLR-FLG-{idx_f + 1:02d}")
+        item_copy.setdefault("data_source", "VELORA Studio")
+        # Only flagship #1 starts with genuine DB customer reviews; others start unrated until reviewed
+        if idx_f > 0:
+            item_copy["rating"] = None
+            item_copy["review_count"] = 0
+            item_copy["is_rating_verified"] = False
+        else:
+            item_copy["rating"] = 5.0
+            item_copy["review_count"] = 2
+            item_copy["is_rating_verified"] = True
+
+        existing = existing_by_name.get(item_copy["name"])
+        if existing:
+            if not existing.data_source or not existing.brand or float(existing.price) < 500 or existing.image.endswith(".svg") or existing.category not in canonical_names:
+                for k, v in item_copy.items():
+                    setattr(existing, k, v)
+        else:
+            to_insert.append(Product(**item_copy))
+
+    # 2. Load genuine API-verified real-brand products & replace any legacy non-verified rows in-place
+    catalog_records = [
+        rec for rec in build_full_catalog_products(existing_names=set())
+        if rec["image"] not in used_images and rec["name"] not in {f["name"] for f in flagship_products}
+    ]
+
+    flagship_names = {f["name"] for f in flagship_products}
+    legacy_rows = [
+        p for p in Product.query.order_by(Product.id.asc()).all()
+        if p.name not in flagship_names and (
+            not p.data_source
+            or not p.brand
+            or p.image.startswith("/static/images/")
+            or "staticflickr.com" in p.image
+        )
+    ]
+
+    pending_reviews_by_name: dict[str, list[dict]] = {}
+    rec_idx = 0
+    for row in legacy_rows:
+        if rec_idx >= len(catalog_records):
+            break
+        rec = dict(catalog_records[rec_idx])
+        rec_idx += 1
+        revs = rec.pop("_reviews", [])
+        while rec["name"] in existing_by_name and existing_by_name[rec["name"]].id != row.id and rec_idx < len(catalog_records):
+            rec = dict(catalog_records[rec_idx])
+            rec_idx += 1
+            revs = rec.pop("_reviews", [])
+        for k, v in rec.items():
+            setattr(row, k, v)
+        existing_by_name[row.name] = row
+        if revs:
+            pending_reviews_by_name[row.name] = revs
+
+    current_names = {f["name"] for f in flagship_products} | {p.name for p in Product.query.all()}
+    for raw_rec in catalog_records[rec_idx:]:
+        rec = dict(raw_rec)
+        revs = rec.pop("_reviews", [])
+        if rec["name"] not in current_names:
+            current_names.add(rec["name"])
+            to_insert.append(Product(**rec))
+            if revs:
+                pending_reviews_by_name[rec["name"]] = revs
+
+    if to_insert:
+        db.session.add_all(to_insert)
+    db.session.commit()
+
+    # 3. Synchronize Brand, ProductImage, and ProductVariant tables cleanly
+    all_prods = Product.query.all()
+    brand_counts: dict[str, int] = {}
+    brand_sample_img: dict[str, str] = {}
+    brand_mfg: dict[str, str] = {}
+    for p in all_prods:
+        b = (p.brand or "VELORA").strip()
+        brand_counts[b] = brand_counts.get(b, 0) + 1
+        brand_sample_img.setdefault(b, p.image)
+        brand_mfg.setdefault(b, p.manufacturer or b)
+
+    def _brand_norm(val: str) -> str:
+        folded = unicodedata.normalize("NFKD", val or "VELORA").encode("ascii", "ignore").decode("ascii")
+        return " ".join(folded.strip().lower().split()) or "velora"
+
+    top_brands = {b for b, _ in sorted(brand_counts.items(), key=lambda x: (-x[1], x[0]))[:12]}
+    existing_brands = {_brand_norm(br.name): br for br in Brand.query.all()}
+    used_slugs = {br.slug for br in existing_brands.values()}
+
+    for b_name in brand_counts:
+        low = _brand_norm(b_name)
+        if low not in existing_brands:
+            base_slug = "-".join("".join(ch if ch.isalnum() else " " for ch in low).split()) or "brand"
+            slug = base_slug
+            suffix = 2
+            while slug in used_slugs:
+                slug = f"{base_slug}-{suffix}"
+                suffix += 1
+            used_slugs.add(slug)
+            br = Brand(
+                name=b_name,
+                slug=slug,
+                logo_url=brand_sample_img.get(b_name),
+                manufacturer=brand_mfg.get(b_name),
+                is_featured=(b_name in top_brands),
+            )
+            db.session.add(br)
+            existing_brands[low] = br
+        else:
+            existing_brands[low].is_featured = b_name in top_brands
+    db.session.flush()
+
+    for p in all_prods:
+        b_key = _brand_norm(p.brand or "VELORA")
+        if b_key in existing_brands:
+            p.brand_id = existing_brands[b_key].id
+    db.session.commit()
+
+    existing_img_pids = {row[0] for row in db.session.query(ProductImage.product_id).distinct().all()}
+    img_rows = []
+    for p in all_prods:
+        if p.id in existing_img_pids:
+            continue
+        for idx_g, g_url in enumerate(p.get_gallery()):
+            img_rows.append(
+                ProductImage(
+                    product_id=p.id,
+                    image_url=g_url,
+                    alt_text=p.name[:160],
+                    sort_order=idx_g,
+                    is_primary=(idx_g == 0),
+                )
+            )
+    if img_rows:
+        db.session.add_all(img_rows)
         db.session.commit()
 
-    # Seed Promo Coupons
-    if Coupon.query.count() == 0:
-        coupons = [
-            Coupon(
-                code="VELORA10",
-                description="10% off your order (up to $50 savings)",
-                discount_type="percent",
-                discount_value=10,
-                min_order_amount=40,
-                max_discount=50,
-                is_active=True,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=90),
-            ),
-            Coupon(
-                code="WELCOME20",
-                description="$20 instant discount on orders over $100",
-                discount_type="fixed",
-                discount_value=20,
-                min_order_amount=100,
-                max_discount=20,
-                is_active=True,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=90),
-            ),
-            Coupon(
-                code="FLASH15",
-                description="15% extra savings on orders $150+",
-                discount_type="percent",
-                discount_value=15,
-                min_order_amount=150,
-                max_discount=75,
-                is_active=True,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=30),
-            ),
-        ]
-        for c in coupons:
-            db.session.add(c)
+    existing_var_pids = {row[0] for row in db.session.query(ProductVariant.product_id).distinct().all()}
+    var_rows = []
+    for p in all_prods:
+        if p.id in existing_var_pids:
+            continue
+        v_dict = p.get_variants()
+        first_color = (v_dict.get("colors") or ["Signature"])[0]
+        first_size = (v_dict.get("sizes") or ["Standard"])[0]
+        first_model = (v_dict.get("models") or [""])[0]
+        var_rows.append(
+            ProductVariant(
+                product_id=p.id,
+                sku=p.sku or f"VLR-{p.id:05d}",
+                variant_name=f"{first_color} / {first_size}".strip(" /"),
+                color=first_color,
+                size=first_size,
+                model=first_model,
+                price_delta=0,
+                stock=p.stock,
+                image_url=p.image,
+            )
+        )
+    if var_rows:
+        db.session.add_all(var_rows)
         db.session.commit()
 
-    # Seed Demo Gift Card
-    if GiftCard.query.count() == 0:
+    if pending_reviews_by_name:
+        prod_map = {p.name: p for p in all_prods}
+        existing_rev_pids = {row[0] for row in db.session.query(Review.product_id).distinct().all()}
+        new_revs = []
+        for pname, rlist in pending_reviews_by_name.items():
+            pobj = prod_map.get(pname)
+            if not pobj or pobj.id in existing_rev_pids:
+                continue
+            for rv in rlist:
+                if rv.get("comment"):
+                    new_revs.append(
+                        Review(
+                            product_id=pobj.id,
+                            reviewer_name=rv["reviewer_name"][:120],
+                            rating=min(5, max(1, int(rv["rating"]))),
+                            title=rv["title"][:160],
+                            comment=rv["comment"],
+                            is_approved=True,
+                        )
+                    )
+        if new_revs:
+            db.session.add_all(new_revs)
+            db.session.commit()
+
+    # Ensure promo coupons & demo gift card exist with Indian Rupee thresholds
+    default_coupons = [
+        {
+            "code": "VELORA10",
+            "description": "10% off your order (up to ₹1,500 savings)",
+            "discount_type": "percent",
+            "discount_value": 10,
+            "min_order_amount": 499,
+            "max_discount": 1500,
+        },
+        {
+            "code": "WELCOME20",
+            "description": "₹200 instant discount on orders over ₹999",
+            "discount_type": "fixed",
+            "discount_value": 200,
+            "min_order_amount": 999,
+            "max_discount": 200,
+        },
+        {
+            "code": "FLASH15",
+            "description": "15% extra savings on orders ₹1,499+",
+            "discount_type": "percent",
+            "discount_value": 15,
+            "min_order_amount": 1499,
+            "max_discount": 2500,
+        },
+    ]
+    existing_coupons = {c.code: c for c in Coupon.query.all()}
+    for cdata in default_coupons:
+        cobj = existing_coupons.get(cdata["code"])
+        if not cobj:
+            db.session.add(
+                Coupon(
+                    code=cdata["code"],
+                    description=cdata["description"],
+                    discount_type=cdata["discount_type"],
+                    discount_value=cdata["discount_value"],
+                    min_order_amount=cdata["min_order_amount"],
+                    max_discount=cdata["max_discount"],
+                    is_active=True,
+                    expires_at=datetime.now(timezone.utc) + timedelta(days=90),
+                )
+            )
+        elif float(cobj.min_order_amount or 0) <= 200:
+            cobj.description = cdata["description"]
+            cobj.discount_value = cdata["discount_value"]
+            cobj.min_order_amount = cdata["min_order_amount"]
+            cobj.max_discount = cdata["max_discount"]
+    db.session.commit()
+
+    # Seed Demo Gift Card (₹2,500 INR)
+    demo_gc = GiftCard.query.filter_by(code="VLR-GIFT-50").first()
+    if not demo_gc and GiftCard.query.count() == 0:
         db.session.add(
             GiftCard(
                 code="VLR-GIFT-50",
-                initial_balance=50.00,
-                balance=50.00,
+                initial_balance=2500.00,
+                balance=2500.00,
                 recipient_email="customer@velora.com",
-                message="Welcome gift from VELORA — enjoy $50 toward your next order!",
+                message="Welcome gift from VELORA — enjoy ₹2,500 toward your next order!",
                 is_active=True,
             )
         )
+        db.session.commit()
+    elif demo_gc and float(demo_gc.balance) <= 100:
+        demo_gc.initial_balance = 2500.00
+        demo_gc.balance = 2500.00
+        demo_gc.message = "Welcome gift from VELORA — enjoy ₹2,500 toward your next order!"
         db.session.commit()
 
     # Seed initial reviews, saved address & welcome notification for demo customer

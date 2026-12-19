@@ -2,7 +2,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, current_app, jsonify, render_template, request, session
 from database import db
 from models.extras import (
     Address,
@@ -15,13 +15,69 @@ from models.extras import (
 )
 from models.product import Product
 from services.auth_service import get_current_user, login_required
+from services.currency_service import (
+    get_active_currency,
+    get_inr_to_usd_info,
+    set_active_currency,
+)
+from services.sms_service import process_msg91_dlr_payload, verify_webhook_auth
 
 features_bp = Blueprint("features", __name__)
+
+
+@features_bp.route("/api/currency", methods=["GET", "POST"])
+def api_currency():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        try:
+            chosen = set_active_currency(data.get("currency"))
+        except ValueError as err:
+            return jsonify({"error": str(err)}), 400
+    else:
+        chosen = get_active_currency()
+
+    fx = get_inr_to_usd_info()
+    return jsonify(
+        {
+            "currency": chosen,
+            "supported": ["INR", "USD"],
+            "rate": fx["rate"],
+            "rate_inr_to_usd": fx["rate"],
+            "source": fx["source"],
+            "rate_source": fx["source"],
+            "rate_updated_at": fx["fetched_at"],
+        }
+    ), 200
+
+
+@features_bp.route("/api/location/pincode", methods=["GET", "POST"])
+def api_location_pincode():
+    """Get or set the customer's delivery PIN code in session (validation only; delivery promises in Phase 10D)."""
+    if request.method == "GET":
+        return jsonify({"pincode": session.get("delivery_pincode", "")}), 200
+
+    data = request.get_json(silent=True) or {}
+    raw_pin = (data.get("pincode") or "").strip()
+    if not raw_pin:
+        session.pop("delivery_pincode", None)
+        session.modified = True
+        return jsonify({"pincode": "", "message": "Delivery PIN cleared."}), 200
+
+    if not re.match(r"^[A-Za-z0-9\- ]{4,10}$", raw_pin) or not any(ch.isdigit() for ch in raw_pin):
+        return jsonify({"error": "Please enter a valid 5 or 6 digit PIN code (e.g. 560001)."}), 400
+
+    clean_pin = " ".join(raw_pin.split())[:10]
+    session["delivery_pincode"] = clean_pin
+    session.modified = True
+    return jsonify({"pincode": clean_pin, "message": f"Delivery PIN updated to {clean_pin}."}), 200
 
 
 @features_bp.route("/account")
 @login_required
 def account_page():
+    from models.cart import CartItem
+    from models.order import Order
+
     user = get_current_user()
     addresses = Address.query.filter_by(user_id=user.id).order_by(
         Address.is_default.desc(), Address.created_at.desc()
@@ -29,10 +85,21 @@ def account_page():
     returns = ReturnRequest.query.filter_by(user_id=user.id).order_by(
         ReturnRequest.created_at.desc()
     ).all()
+    recent_orders = (
+        Order.query.filter_by(user_id=user.id)
+        .order_by(Order.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    wishlist_count = WishlistItem.query.filter_by(user_id=user.id).count()
+    cart_count = sum(c.quantity for c in CartItem.query.filter_by(user_id=user.id).all())
     return render_template(
         "account.html",
         addresses=addresses,
         returns=returns,
+        recent_orders=recent_orders,
+        wishlist_count=wishlist_count,
+        account_cart_count=cart_count,
     )
 
 
@@ -182,7 +249,7 @@ def api_check_delivery():
             "express_available": express,
             "estimated_date": eta_date,
             "message": (
-                f"Express delivery available by {eta_date} (Free over $150)"
+                f"Express delivery available by {eta_date} (Free over ₹999)"
                 if express
                 else f"Standard doorstep delivery by {eta_date}"
             ),
@@ -228,7 +295,7 @@ def api_validate_coupon():
             "valid": True,
             "code": coupon.code,
             "discount_amount": discount,
-            "message": f"{coupon.code} applied! You save ${discount:.2f}.",
+            "message": f"{coupon.code} applied! You save ₹{discount:,.0f}.",
             "coupon": coupon.to_dict(),
         }
     ), 200
@@ -257,8 +324,8 @@ def api_purchase_gift_card():
         amount = Decimal(str(data.get("amount", 0)))
     except Exception:
         return jsonify({"error": "Invalid gift card amount."}), 400
-    if amount < 10 or amount > 1000:
-        return jsonify({"error": "Gift card amount must be between $10 and $1,000."}), 400
+    if amount < 250 or amount > 50000:
+        return jsonify({"error": "Gift card amount must be between ₹250 and ₹50,000."}), 400
 
     recipient_email = (data.get("recipient_email") or user.email).strip().lower()
     message = (data.get("message") or "Enjoy shopping at VELORA!").strip()[:300]
@@ -277,7 +344,7 @@ def api_purchase_gift_card():
         Notification(
             user_id=user.id,
             title="Gift Card Created",
-            message=f"Demo Gift Card {code} (${float(amount):.2f}) is ready for use at checkout.",
+            message=f"Demo Gift Card {code} (₹{float(amount):,.0f}) is ready for use at checkout.",
             link="/gift-cards",
         )
     )
@@ -407,3 +474,34 @@ def api_create_support_ticket():
             "ticket": ticket.to_dict(),
         }
     ), 201
+
+
+# ----------------- MSG91 Delivery Report (DLR) Webhook -----------------
+@features_bp.route("/api/webhooks/msg91/dlr", methods=["POST"])
+def api_msg91_dlr_webhook():
+    raw_body = request.get_data() or b""
+    if not current_app.config.get("MSG91_WEBHOOK_SECRET"):
+        return jsonify({"error": "MSG91 webhook authentication secret is not configured."}), 503
+    if not verify_webhook_auth(request.headers, raw_body):
+        current_app.logger.warning("Unauthorized MSG91 DLR webhook attempt rejected.")
+        return jsonify({"error": "Unauthorized webhook request."}), 401
+
+    payload = request.get_json(silent=True)
+    if payload is None and request.form:
+        payload = request.form.to_dict()
+        for key in ("reports", "data"):
+            if key in payload and isinstance(payload[key], str):
+                try:
+                    import json as _json
+                    payload = _json.loads(payload[key])
+                except Exception:
+                    pass
+    if payload is None:
+        return jsonify({"error": "Invalid or empty webhook payload."}), 400
+
+    try:
+        result = process_msg91_dlr_payload(payload)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+
+    return jsonify({"message": "DLR callback processed.", **result}), 200

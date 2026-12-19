@@ -1,28 +1,46 @@
 import io
 import os
+from models.cart import CartItem
+from models.extras import OtpVerification, SmsLog
 from models.order import Order
-from models.product import Product
+from models.product import Brand, Product
 from models.user import User
 from database import db
 
 
-def test_01_customer_registration_and_duplicate_prevention(client):
+def test_01_customer_registration_and_duplicate_prevention(app, client):
+    # Invalid / mismatched password rejected
     bad = client.post(
         "/api/register",
         json={
             "name": "Meera Nair",
             "email": "meera@example.com",
+            "mobile_number": "9876543210",
             "password": "Password123",
             "confirm_password": "DifferentPassword",
         },
     )
     assert bad.status_code == 400
 
+    # Invalid Indian mobile rejected
+    bad_mob = client.post(
+        "/api/register",
+        json={
+            "name": "Meera Nair",
+            "email": "meera@example.com",
+            "mobile_number": "12345",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
+    )
+    assert bad_mob.status_code == 400
+
     res = client.post(
         "/api/register",
         json={
             "name": "Meera Nair",
             "email": "meera@example.com",
+            "mobile_number": "9876543210",
             "password": "Password123",
             "confirm_password": "Password123",
             "role": "admin",
@@ -30,20 +48,62 @@ def test_01_customer_registration_and_duplicate_prevention(client):
     )
     assert res.status_code == 201
     data = res.get_json()
+    assert data["requires_otp"] is True
     assert data["user"]["email"] == "meera@example.com"
+    assert data["user"]["mobile_number"] == "+919876543210"
     assert data["user"]["role"] == "customer"
-    assert data["user"]["loyalty_points"] == 100
+    assert data["user"]["is_active"] is False
+    dev_otp = data["otp_dispatch"]["dev_test_otp"]
+    assert data["otp_dispatch"]["delivered_via_carrier"] is False
 
+    # Confirm OTP is NEVER stored in plain text
+    with app.app_context():
+        otp_row = OtpVerification.query.filter_by(mobile_number="+919876543210", purpose="register").first()
+        assert otp_row is not None
+        assert otp_row.otp_hash != dev_otp
+        assert dev_otp not in otp_row.otp_hash
+
+    # Cannot sign in with password before OTP activation
+    pre_login = client.post(
+        "/api/login",
+        json={"email": "meera@example.com", "password": "Password123"},
+    )
+    assert pre_login.status_code == 403
+
+    # Verify OTP activates account & creates authenticated session
+    verify_res = client.post(
+        "/api/auth/register/verify-otp",
+        json={"mobile_number": "9876543210", "otp": dev_otp},
+    )
+    assert verify_res.status_code == 200
+    assert verify_res.get_json()["user"]["is_mobile_verified"] is True
+    assert verify_res.get_json()["user"]["is_active"] is True
+
+    # Duplicate email prevented
     dup = client.post(
         "/api/register",
         json={
             "name": "Meera Duplicate",
             "email": "meera@example.com",
+            "mobile_number": "9876543219",
             "password": "Password123",
             "confirm_password": "Password123",
         },
     )
     assert dup.status_code == 409
+
+    # Duplicate mobile number prevented
+    dup_mob = client.post(
+        "/api/register",
+        json={
+            "name": "Other Email Same Mobile",
+            "email": "othermeera@example.com",
+            "mobile_number": "+91 9876543210",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
+    )
+    assert dup_mob.status_code == 409
 
 
 def test_02_and_03_customer_login_invalid_login_and_logout(client):
@@ -73,12 +133,59 @@ def test_04_05_06_product_listing_search_filter_sort_pagination(client):
     for page in ("/", "/shop", "/about", "/gift-cards", "/support", "/compare"):
         assert client.get(page).status_code == 200
 
-    res = client.get("/api/products?per_page=5&page=1")
+    res = client.get("/api/products?per_page=25&page=1")
     assert res.status_code == 200
     payload = res.get_json()
-    assert len(payload["products"]) == 5
-    assert payload["pagination"]["total"] == 30
+    assert len(payload["products"]) == 25
+    assert payload["total_products"] >= 625
+    assert payload["total_pages"] >= 25
+    assert payload["current_page"] == 1
+    assert payload["per_page"] == 25
     assert payload["pagination"]["has_next"] is True
+
+    # Verify all 25+ categories & zero duplicates across every single page
+    cats_res = client.get("/api/categories")
+    assert cats_res.status_code == 200
+    cat_names = {c["name"] for c in cats_res.get_json()["categories"]}
+    assert len(cat_names) >= 25
+    required_25 = (
+        "Electronics", "Mobiles & Accessories", "Computers & Laptops",
+        "Home & Kitchen", "Fashion", "Beauty & Personal Care", "Grocery",
+        "Books", "Toys & Games", "Baby Products", "Sports & Fitness",
+        "Automotive", "Pet Supplies", "Office Products", "Jewellery",
+        "Watches", "Shoes & Footwear", "Furniture", "Health & Wellness",
+        "Musical Instruments", "Travel Accessories", "Home Improvement",
+        "Kitchen Appliances", "Men's Fashion", "Women's Fashion",
+    )
+    for required_cat in required_25:
+        assert required_cat in cat_names
+
+    assert "available_filters" in payload
+    assert len(payload["available_filters"]["categories"]) >= 25
+    assert len(payload["available_filters"]["brands"]) >= 10
+
+    # Brand filter verification
+    sample_brand = payload["available_filters"]["brands"][0]["name"]
+    brand_res = client.get(f"/api/products?brand={sample_brand}")
+    assert brand_res.status_code == 200
+    assert all(p["brand"].lower() == sample_brand.lower() for p in brand_res.get_json()["products"])
+
+    # Full catalogue view (`per_page=all`) returns all products cleanly
+    all_res = client.get("/api/products?per_page=all")
+    assert all_res.status_code == 200
+    assert len(all_res.get_json()["products"]) == payload["total_products"]
+
+    seen_ids = []
+    seen_imgs = []
+    for pg_num in range(1, payload["total_pages"] + 1):
+        pg_res = client.get(f"/api/products?per_page=25&page={pg_num}")
+        assert pg_res.status_code == 200
+        pg_items = pg_res.get_json()["products"]
+        assert len(pg_items) >= 1
+        seen_ids.extend(p["id"] for p in pg_items)
+        seen_imgs.extend(p["image"] for p in pg_items)
+    assert len(seen_ids) == len(set(seen_ids)) == payload["total_products"]
+    assert len(seen_imgs) == len(set(seen_imgs))
 
     ac = client.get("/api/products/autocomplete?q=Head")
     assert ac.status_code == 200
@@ -89,7 +196,7 @@ def test_04_05_06_product_listing_search_filter_sort_pagination(client):
     assert any("Headphones" in p["name"] for p in search.get_json()["products"])
 
     filtered = client.get(
-        "/api/products?category=Electronics&min_price=150&max_price=350&sort=price_asc"
+        "/api/products?category=Electronics&min_price=1000&max_price=30000&sort=price_asc"
     )
     assert filtered.status_code == 200
     f_items = filtered.get_json()["products"]
@@ -192,16 +299,20 @@ def test_10_11_12_checkout_order_celebration_invoice_cancel_and_isolation(
     with app.app_context():
         assert db.session.get(Product, pid).stock == initial_stock - 2
 
-    # Another customer cannot view order or invoice
-    client.post(
+    # Another customer cannot view order or invoice (register + OTP verify)
+    reg_other = client.post(
         "/api/register",
         json={
             "name": "Other User",
             "email": "other@velora.com",
+            "mobile_number": "9876543211",
             "password": "Password123",
             "confirm_password": "Password123",
         },
     )
+    assert reg_other.status_code == 201
+    other_otp = reg_other.get_json()["otp_dispatch"]["dev_test_otp"]
+    assert client.post("/api/auth/register/verify-otp", json={"mobile_number": "9876543211", "otp": other_otp}).status_code == 200
     assert client.get(f"/api/orders/{order_id}").status_code == 403
     assert client.get(f"/api/orders/{order_id}/invoice").status_code == 403
 
@@ -262,18 +373,18 @@ def test_real_world_features_wishlist_reviews_coupons_pincode_addresses_giftcard
     assert pin.status_code == 200
     assert pin.get_json()["serviceable"] is True
 
-    # Coupon validation
-    cp = customer_client.post("/api/coupons/validate", json={"code": "VELORA10", "subtotal": 200})
+    # Coupon validation (INR)
+    cp = customer_client.post("/api/coupons/validate", json={"code": "VELORA10", "subtotal": 2000})
     assert cp.status_code == 200
-    assert cp.get_json()["discount_amount"] == 20.0
+    assert cp.get_json()["discount_amount"] == 200.0
 
-    # Gift card purchase & check
-    gc = customer_client.post("/api/gift-cards/purchase", json={"amount": 75})
+    # Gift card purchase & check (INR ₹250 - ₹50,000)
+    gc = customer_client.post("/api/gift-cards/purchase", json={"amount": 1500})
     assert gc.status_code == 201
     code = gc.get_json()["gift_card"]["code"]
     chk = customer_client.post("/api/gift-cards/check", json={"code": code})
     assert chk.status_code == 200
-    assert chk.get_json()["gift_card"]["balance"] == 75.0
+    assert chk.get_json()["gift_card"]["balance"] == 1500.0
 
     # Saved address & support ticket
     addr = customer_client.post(
@@ -311,20 +422,23 @@ def test_13_to_18_admin_analytics_coupons_reviews_returns_and_auth(
         "/admin/promotions",
         "/admin/reviews",
         "/admin/returns",
+        "/admin/sms-logs",
     ):
         assert admin_client.get(page).status_code == 200
 
-    # Admin creates product with flash sale
+    # Admin creates product with brand, SKU & flash sale
     create_res = admin_client.post(
         "/api/products",
         json={
             "name": "Velora Obsidian Desk Tray",
+            "brand": "VELORA Studio",
+            "sku": "VLR-TRAY-01",
             "description": "Precision milled anodized aluminum desk organizer tray.",
-            "price": 85.00,
-            "category": "Home & Living",
+            "price": 1850.00,
+            "category": "Home & Kitchen",
             "stock": 14,
             "is_flash_sale": True,
-            "flash_sale_price": 69.00,
+            "flash_sale_price": 1499.00,
         },
     )
     assert create_res.status_code == 201
@@ -376,10 +490,1125 @@ def test_13_to_18_admin_analytics_coupons_reviews_returns_and_auth(
 def test_20_responsive_assets_and_local_images_exist(app, client):
     root = os.path.dirname(os.path.dirname(__file__))
     with app.app_context():
-        for p in Product.query.all():
-            assert os.path.exists(os.path.join(root, p.image.lstrip("/")))
+        prods = Product.query.all()
+        assert len(prods) >= 625
+        for p in prods:
+            assert not p.image.endswith(".svg"), f"Legacy SVG image found on {p.name}"
+            if p.image.startswith("/static/"):
+                assert os.path.exists(os.path.join(root, p.image.lstrip("/")))
+            else:
+                assert p.image.startswith("https://") or p.image.startswith("http://")
 
     home_html = client.get("/").get_data(as_text=True)
     assert 'name="viewport"' in home_html
     assert "VELORA" in home_html
     assert "brand-bag-3d" in home_html
+    assert "₹" in home_html
+
+
+def test_21_inr_default_and_live_usd_currency_conversion(client):
+    from services.currency_service import format_price
+
+    assert format_price(19999, "INR") == "₹19,999"
+    assert format_price(124999, "INR") == "₹1,24,999"
+
+    cur_get = client.get("/api/currency")
+    assert cur_get.status_code == 200
+    info = cur_get.get_json()
+    assert info["currency"] == "INR"
+    assert 0.001 < info["rate"] < 0.1
+    assert bool(info["source"])
+
+    sw_usd = client.post("/api/currency", json={"currency": "USD"})
+    assert sw_usd.status_code == 200
+    assert sw_usd.get_json()["currency"] == "USD"
+    usd_html = client.get("/").get_data(as_text=True)
+    assert "$" in usd_html
+
+    sw_inr = client.post("/api/currency", json={"currency": "INR"})
+    assert sw_inr.status_code == 200
+    assert sw_inr.get_json()["currency"] == "INR"
+
+
+def test_22_mobile_otp_login_rate_limits_and_order_sms_logs(app, client, customer_client, admin_client):
+    # 1. Request Mobile OTP login for seeded customer (+919876500001)
+    req_otp = client.post("/api/auth/otp/request", json={"mobile_number": "9876500001", "purpose": "login"})
+    assert req_otp.status_code == 200
+    dispatch = req_otp.get_json()["otp_dispatch"]
+    assert dispatch["sms_status"] == "dev_simulated"
+    assert dispatch["delivered_via_carrier"] is False
+    otp_code = dispatch["dev_test_otp"]
+
+    # Immediate resend enforces cooldown rate limit (429)
+    too_soon = client.post("/api/auth/otp/resend", json={"mobile_number": "+919876500001", "purpose": "login"})
+    assert too_soon.status_code == 429
+
+    # Login via OTP succeeds
+    otp_login = client.post("/api/auth/otp/login", json={"mobile_number": "+919876500001", "otp": otp_code})
+    assert otp_login.status_code == 200
+    assert otp_login.get_json()["user"]["email"] == "customer@velora.com"
+
+    # 2. Checkout order & admin status transitions trigger SMS logs (including Out for Delivery + Refund)
+    with app.app_context():
+        pid = Product.query.filter(Product.stock >= 3).first().id
+    customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1})
+    ord_res = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876500001",
+            "shipping_address": "12 MG Road",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+        },
+    )
+    assert ord_res.status_code == 201
+    order_id = ord_res.get_json()["order"]["id"]
+
+    for st in ("Shipped", "Out for Delivery", "Delivered"):
+        st_res = admin_client.put(f"/api/orders/{order_id}/status", json={"status": st})
+        assert st_res.status_code == 200
+
+    rr = customer_client.post("/api/returns", json={"order_id": order_id, "request_type": "Refund", "reason": "Wrong color"}).get_json()["return_request"]
+    assert admin_client.put(f"/api/admin/returns/{rr['id']}", json={"status": "Approved"}).status_code == 200
+
+    sms_res = admin_client.get("/api/admin/sms-logs")
+    assert sms_res.status_code == 200
+    events = {row["event_type"] for row in sms_res.get_json()["logs"]}
+    for expected in ("otp_login", "order_confirmed", "payment_confirmed", "order_shipped", "out_for_delivery", "order_delivered", "refund_update"):
+        assert expected in events
+    assert sms_res.get_json()["readiness"]["production_ready"] is False
+
+
+def test_23_msg91_dlt_pe_id_dlr_webhook_auth_status_and_idempotent_retries(app, client, admin_client, monkeypatch):
+    import hashlib
+    import hmac
+    import io as _io
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from services.sms_service import normalize_indian_mobile, send_transactional_sms
+
+    # 1. Indian +91 normalization verification across variants
+    assert normalize_indian_mobile("9876543210") == "+919876543210"
+    assert normalize_indian_mobile("098765 43210") == "+919876543210"
+    assert normalize_indian_mobile("91-9876543210") == "+919876543210"
+    assert normalize_indian_mobile("+91 98765-43210") == "+919876543210"
+
+    # 2. Configure test MSG91 + PE ID + distinct DLT Template IDs + webhook secret ONLY in memory
+    app.config["SMS_PROVIDER"] = "msg91"
+    app.config["MSG91_AUTH_KEY"] = "test-msg91-key"
+    app.config["MSG91_SENDER_ID"] = "VELORA"
+    app.config["MSG91_DLT_PE_ID"] = "1101999999000012345"
+    app.config["MSG91_WEBHOOK_SECRET"] = "test-webhook-secret"
+    app.config["MSG91_DLT_TE_ID_OTP_REGISTER"] = "1107000000000000001"
+    app.config["MSG91_DLT_TE_ID_OTP_LOGIN"] = "1107000000000000002"
+    app.config["MSG91_DLT_TE_ID_ORDER_CONFIRMED"] = "1107000000000000003"
+    app.config["MSG91_DLT_TE_ID_PAYMENT_CONFIRMED"] = "1107000000000000004"
+    app.config["MSG91_DLT_TE_ID_PAYMENT_FAILED"] = "1107000000000000011"
+    app.config["MSG91_DLT_TE_ID_ORDER_PROCESSING"] = "1107000000000000005"
+    app.config["MSG91_DLT_TE_ID_ORDER_SHIPPED"] = "1107000000000000006"
+    app.config["MSG91_DLT_TE_ID_OUT_FOR_DELIVERY"] = "1107000000000000007"
+    app.config["MSG91_DLT_TE_ID_ORDER_DELIVERED"] = "1107000000000000008"
+    app.config["MSG91_DLT_TE_ID_ORDER_CANCELLED"] = "1107000000000000009"
+    app.config["MSG91_DLT_TE_ID_REFUND_UPDATE"] = "1107000000000000010"
+
+    # Mock MSG91 Flow v5 returning 503 once, then HTTP 200 gateway acceptance with request_id
+    captured_payloads = []
+    call_count = {"n": 0}
+
+    class _FakeResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self):
+            return _json.dumps({"type": "success", "request_id": "MSG91-REQ-778899"}).encode("utf-8")
+
+    def fake_urlopen(req, timeout=8):
+        call_count["n"] += 1
+        captured_payloads.append((_json.loads(req.data.decode("utf-8")), dict(req.headers)))
+        if call_count["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, _io.BytesIO(b""))
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    with app.app_context():
+        res = send_transactional_sms(
+            mobile_number="9876501111",
+            event_type="order_confirmed",
+            message_body="Order confirmed test",
+            variables={"var1": "VLR-2026-01"},
+            idempotency_key="order:999:order_confirmed:",
+        )
+        assert res["status"] == "gateway_accepted"
+        assert res["gateway_accepted"] is True
+        assert res["delivered_via_carrier"] is False  # NOT yet delivered until DLR confirms!
+        assert res["retry_count"] == 1
+        log_id = res["log_id"]
+
+        # Verify PE ID and distinct template ID were actually sent to MSG91
+        sent_body, sent_headers = captured_payloads[-1]
+        assert sent_body["DLT_PE_ID"] == "1101999999000012345"
+        assert sent_body["DLT_TE_ID"] == "1107000000000000003"
+        assert sent_headers.get("Authkey") == "test-msg91-key"
+
+        # Duplicate call with same idempotency key does NOT re-call MSG91
+        dup = send_transactional_sms(
+            mobile_number="9876501111",
+            event_type="order_confirmed",
+            message_body="Order confirmed test",
+            idempotency_key="order:999:order_confirmed:",
+        )
+        assert dup["duplicate_prevented"] is True
+        assert call_count["n"] == 2  # unchanged
+
+    # 3. Webhook rejects unauthenticated or invalid tokens (401)
+    assert client.post("/api/webhooks/msg91/dlr", json={"requestId": "MSG91-REQ-778899", "status": "1"}).status_code == 401
+    assert client.post(
+        "/api/webhooks/msg91/dlr",
+        headers={"X-MSG91-Webhook-Secret": "wrong"},
+        json={"requestId": "MSG91-REQ-778899", "status": "1"},
+    ).status_code == 401
+
+    # 4. Authenticated DLR updates status: gateway_accepted -> sent -> delivered
+    dlr_sent = client.post(
+        "/api/webhooks/msg91/dlr",
+        headers={"X-MSG91-Webhook-Secret": "test-webhook-secret"},
+        json={"requestId": "MSG91-REQ-778899", "telNum": "919876501111", "status": "3", "desc": "SENT"},
+    )
+    assert dlr_sent.status_code == 200
+    assert dlr_sent.get_json()["updated_count"] == 1
+    with app.app_context():
+        assert db.session.get(SmsLog, log_id).status == "sent"
+
+    # Also test HMAC-SHA256 signature auth for terminal DELIVERED callback
+    dlr_body = _json.dumps({"requestId": "MSG91-REQ-778899", "telNum": "919876501111", "status": "1", "desc": "DELIVRD"}).encode("utf-8")
+    sig = hmac.new(b"test-webhook-secret", dlr_body, hashlib.sha256).hexdigest()
+    dlr_deliv = client.post(
+        "/api/webhooks/msg91/dlr",
+        headers={"Content-Type": "application/json", "X-MSG91-Signature": sig},
+        data=dlr_body,
+    )
+    assert dlr_deliv.status_code == 200
+    with app.app_context():
+        row = db.session.get(SmsLog, log_id)
+        assert row.status == "delivered"
+        assert row.delivered_at is not None
+
+    # 5. Readiness check reflects all 10 DLT templates + PE ID + webhook secret configured
+    readiness = admin_client.get("/api/admin/sms-logs").get_json()["readiness"]
+    assert readiness["production_ready"] is True
+    assert all(readiness["templates_configured"].values())
+
+
+def test_24_razorpay_checkout_signature_webhook_failure_idempotency_and_refund(
+    app, client, customer_client, admin_client, monkeypatch
+):
+    import hashlib
+    import hmac
+    import json as _json
+    import urllib.request
+    from models.order import Order, PaymentTransaction, PaymentWebhookEvent
+
+    class _FakeResp:
+        def __init__(self, payload, status=200):
+            self._payload = payload
+            self.status = status
+
+        def read(self):
+            return _json.dumps(self._payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    order_seq = {"n": 0}
+    captured_requests = []
+
+    def fake_urlopen(req, timeout=15):
+        captured_requests.append((req.full_url, req.get_method(), req.data))
+        if req.full_url.endswith("/v1/orders"):
+            order_seq["n"] += 1
+            body = _json.loads(req.data.decode("utf-8"))
+            return _FakeResp(
+                {
+                    "id": f"order_RzpTest00{order_seq['n']}",
+                    "entity": "order",
+                    "amount": body["amount"],
+                    "currency": body["currency"],
+                    "receipt": body["receipt"],
+                    "status": "created",
+                },
+                status=200,
+            )
+        if "/v1/payments/" in req.full_url and req.full_url.endswith("/refund"):
+            body = _json.loads(req.data.decode("utf-8"))
+            return _FakeResp(
+                {
+                    "id": "rfnd_RzpTest999",
+                    "entity": "refund",
+                    "amount": body["amount"],
+                    "currency": "INR",
+                    "status": "processed",
+                },
+                status=200,
+            )
+        if "/v1/payments/" in req.full_url and req.get_method() == "GET":
+            return _FakeResp(
+                {
+                    "id": req.full_url.rsplit("/", 1)[-1],
+                    "entity": "payment",
+                    "currency": "INR",
+                    "method": "upi",
+                    "status": "captured",
+                },
+                status=200,
+            )
+        raise AssertionError(f"Unexpected outbound Razorpay URL: {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    app.config["RAZORPAY_KEY_ID"] = "rzp_test_veloraDemo123"
+    app.config["RAZORPAY_KEY_SECRET"] = "rzp_secret_NEVER_EXPOSE_987"
+    app.config["RAZORPAY_WEBHOOK_SECRET"] = ""
+
+    # 1. Fail-closed webhook check when secret not configured
+    unconf_wh = client.post("/api/webhooks/razorpay", data=b"{}", content_type="application/json")
+    assert unconf_wh.status_code == 503
+
+    app.config["RAZORPAY_WEBHOOK_SECRET"] = "whsec_velora_test_456"
+
+    # 2. Pick a stocked product and add to customer's cart
+    with app.app_context():
+        prod = Product.query.filter(Product.stock >= 5).first()
+        pid = prod.id
+        orig_stock = prod.stock
+
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 2}).status_code in (200, 201)
+
+    shipping_payload = {
+        "customer_name": "Aarav Mehta",
+        "customer_email": "customer@velora.com",
+        "customer_phone": "+919876500001",
+        "shipping_address": "12 MG Road",
+        "city": "Bengaluru",
+        "postal_code": "560001",
+        "delivery_date": "Standard",
+        "delivery_slot": "Morning (9 AM - 12 PM)",
+        "idempotency_key": "idem_test_checkout_001",
+    }
+
+    # 3. Create Razorpay order on backend & check no secret leakage anywhere
+    create_res = customer_client.post("/api/payments/razorpay/create-order", json=shipping_payload)
+    assert create_res.status_code == 201
+    create_data = create_res.get_json()
+    rp_order_1 = create_data["razorpay_order_id"]
+    local_order_1 = create_data["order_id"]
+    assert rp_order_1 == "order_RzpTest001"
+    assert create_data["currency"] == "INR"
+    assert create_data["amount_paise"] == int(round(create_data["amount"] * 100))
+    assert "rzp_secret_NEVER_EXPOSE_987" not in _json.dumps(create_data)
+
+    chk_html = customer_client.get("/checkout").get_data(as_text=True)
+    assert "rzp_secret_NEVER_EXPOSE_987" not in chk_html
+    assert "whsec_velora_test_456" not in chk_html
+
+    cfg_json = customer_client.get("/api/payments/config").get_json()
+    assert cfg_json["configured"] is True
+    assert cfg_json["key_type"] == "test"
+    assert "rzp_secret_NEVER_EXPOSE_987" not in _json.dumps(cfg_json)
+
+    # 4. Idempotency: repeating same idempotency_key returns existing Razorpay order cleanly
+    dup_create = customer_client.post("/api/payments/razorpay/create-order", json=shipping_payload)
+    assert dup_create.status_code in (200, 201)
+    assert dup_create.get_json()["razorpay_order_id"] == rp_order_1
+    assert order_seq["n"] == 1
+
+    # Before payment is verified, cart is intact, stock is untouched, and /order-success is blocked
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == orig_stock
+        assert db.session.get(Order, local_order_1).payment_status == "Awaiting Payment"
+        assert CartItem.query.count() == 1
+    assert customer_client.get(f"/order-success/{local_order_1}").status_code == 302
+
+    # 5. Tampered signature must be rejected (400) and leave order unconfirmed
+    bad_verify = customer_client.post(
+        "/api/payments/razorpay/verify",
+        json={
+            "razorpay_order_id": rp_order_1,
+            "razorpay_payment_id": "pay_RzpFake001",
+            "razorpay_signature": "0" * 64,
+        },
+    )
+    assert bad_verify.status_code == 400
+
+    # 6. Cancelled / failed payment records failure without touching stock or cart
+    cancel_res = customer_client.post(
+        "/api/payments/razorpay/failure",
+        json={
+            "razorpay_order_id": rp_order_1,
+            "cancelled": True,
+            "code": "CHECKOUT_DISMISSED",
+            "reason": "Customer dismissed modal",
+        },
+    )
+    assert cancel_res.status_code == 200
+    assert cancel_res.get_json()["status"] == "cancelled"
+    assert cancel_res.get_json()["order"]["payment_status"] == "Cancelled"
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == orig_stock
+        assert CartItem.query.count() == 1
+
+    # 7. Start fresh attempt with valid payment + server HMAC-SHA256 verification
+    shipping_payload["idempotency_key"] = "idem_test_checkout_002"
+    create_2 = customer_client.post("/api/payments/razorpay/create-order", json=shipping_payload)
+    assert create_2.status_code == 201
+    rp_order_2 = create_2.get_json()["razorpay_order_id"]
+    local_order_2 = create_2.get_json()["order_id"]
+
+    rp_pay_2 = "pay_RzpSuccess002"
+    valid_sig_2 = hmac.new(
+        b"rzp_secret_NEVER_EXPOSE_987",
+        f"{rp_order_2}|{rp_pay_2}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    verify_res = customer_client.post(
+        "/api/payments/razorpay/verify",
+        json={
+            "razorpay_order_id": rp_order_2,
+            "razorpay_payment_id": rp_pay_2,
+            "razorpay_signature": valid_sig_2,
+        },
+    )
+    assert verify_res.status_code == 200
+    ord2_data = verify_res.get_json()["order"]
+    assert ord2_data["payment_status"] == "Paid"
+    assert ord2_data["status"] == "Confirmed"
+    assert ord2_data["razorpay_payment_id"] == rp_pay_2
+
+    # Idempotent verify replay succeeds without double-deducting stock
+    replay_verify = customer_client.post(
+        "/api/payments/razorpay/verify",
+        json={
+            "razorpay_order_id": rp_order_2,
+            "razorpay_payment_id": rp_pay_2,
+            "razorpay_signature": valid_sig_2,
+        },
+    )
+    assert replay_verify.status_code == 200
+
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == orig_stock - 2
+        assert CartItem.query.count() == 0
+        sms_events = {s.event_type for s in SmsLog.query.filter_by(order_id=local_order_2).all()}
+        assert "order_confirmed" in sms_events
+        assert "payment_confirmed" in sms_events
+
+    assert customer_client.get(f"/order-success/{local_order_2}").status_code == 200
+
+    # 8. Webhook signature guard + payment.captured + duplicate event idempotency + refund webhook
+    wh_payload = _json.dumps(
+        {
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": rp_pay_2,
+                        "order_id": rp_order_2,
+                        "method": "upi",
+                        "amount": create_2.get_json()["amount_paise"],
+                        "status": "captured",
+                    }
+                }
+            },
+        }
+    ).encode("utf-8")
+
+    # Wrong signature -> 401
+    bad_wh = client.post(
+        "/api/webhooks/razorpay",
+        headers={"Content-Type": "application/json", "X-Razorpay-Signature": "invalid"},
+        data=wh_payload,
+    )
+    assert bad_wh.status_code == 401
+
+    wh_sig = hmac.new(b"whsec_velora_test_456", wh_payload, hashlib.sha256).hexdigest()
+    good_wh = client.post(
+        "/api/webhooks/razorpay",
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": wh_sig,
+            "X-Razorpay-Event-Id": "evt_velora_001",
+        },
+        data=wh_payload,
+    )
+    assert good_wh.status_code == 200
+    assert good_wh.get_json()["duplicate"] is False
+
+    # Replay exact same webhook event ID -> idempotently suppressed
+    dup_wh = client.post(
+        "/api/webhooks/razorpay",
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": wh_sig,
+            "X-Razorpay-Event-Id": "evt_velora_001",
+        },
+        data=wh_payload,
+    )
+    assert dup_wh.status_code == 200
+    assert dup_wh.get_json()["duplicate"] is True
+
+    # Also test webhook-driven confirmation on a third awaiting order when browser closed mid-redirect
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    shipping_payload["idempotency_key"] = "idem_test_checkout_003"
+    create_3 = customer_client.post("/api/payments/razorpay/create-order", json=shipping_payload).get_json()
+    rp_order_3 = create_3["razorpay_order_id"]
+    local_order_3 = create_3["order_id"]
+
+    wh3_body = _json.dumps(
+        {
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": "pay_RzpWebhook003",
+                        "order_id": rp_order_3,
+                        "method": "card",
+                        "amount": create_3["amount_paise"],
+                        "status": "captured",
+                    }
+                }
+            },
+        }
+    ).encode("utf-8")
+    wh3_sig = hmac.new(b"whsec_velora_test_456", wh3_body, hashlib.sha256).hexdigest()
+    assert client.post(
+        "/api/webhooks/razorpay",
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": wh3_sig,
+            "X-Razorpay-Event-Id": "evt_velora_003",
+        },
+        data=wh3_body,
+    ).status_code == 200
+    with app.app_context():
+        assert db.session.get(Order, local_order_3).payment_status == "Paid"
+        assert db.session.get(Product, pid).stock == orig_stock - 3
+        assert PaymentWebhookEvent.query.count() >= 2
+
+    # 8b. Also verify refund.processed webhook updates captured order -> Refunded idempotently
+    wh3_ref_body = _json.dumps(
+        {
+            "event": "refund.processed",
+            "payload": {
+                "payment": {"entity": {"id": "pay_RzpWebhook003", "order_id": rp_order_3}},
+                "refund": {
+                    "entity": {
+                        "id": "rfnd_Webhook003",
+                        "payment_id": "pay_RzpWebhook003",
+                        "amount": create_3["amount_paise"],
+                        "status": "processed",
+                    }
+                },
+            },
+        }
+    ).encode("utf-8")
+    wh3_ref_sig = hmac.new(b"whsec_velora_test_456", wh3_ref_body, hashlib.sha256).hexdigest()
+    assert client.post(
+        "/api/webhooks/razorpay",
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": wh3_ref_sig,
+            "X-Razorpay-Event-Id": "evt_velora_004",
+        },
+        data=wh3_ref_body,
+    ).status_code == 200
+    with app.app_context():
+        assert db.session.get(Order, local_order_3).payment_status == "Refunded"
+
+    # 8c. Also verify payment.failed webhook on a 4th awaiting order leaves cart & stock untouched
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    shipping_payload["idempotency_key"] = "idem_test_checkout_004"
+    create_4 = customer_client.post("/api/payments/razorpay/create-order", json=shipping_payload).get_json()
+    wh4_fail_body = _json.dumps(
+        {
+            "event": "payment.failed",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": "pay_RzpFailed004",
+                        "order_id": create_4["razorpay_order_id"],
+                        "error_code": "BAD_REQUEST_ERROR",
+                        "error_description": "Card declined by issuer",
+                        "status": "failed",
+                    }
+                }
+            },
+        }
+    ).encode("utf-8")
+    wh4_sig = hmac.new(b"whsec_velora_test_456", wh4_fail_body, hashlib.sha256).hexdigest()
+    assert client.post(
+        "/api/webhooks/razorpay",
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": wh4_sig,
+            "X-Razorpay-Event-Id": "evt_velora_005",
+        },
+        data=wh4_fail_body,
+    ).status_code == 200
+    with app.app_context():
+        assert db.session.get(Order, create_4["order_id"]).payment_status == "Failed"
+        assert db.session.get(Product, pid).stock == orig_stock - 3
+        assert CartItem.query.count() == 1
+
+    # 9. Admin Payments Dashboard, RBAC protection, & Refund flow
+    assert customer_client.get("/admin/payments").status_code == 302
+    assert customer_client.get("/api/admin/payments").status_code == 403
+    assert admin_client.get("/admin/payments").status_code == 200
+
+    pay_list = admin_client.get("/api/admin/payments").get_json()["transactions"]
+    assert "rzp_secret_NEVER_EXPOSE_987" not in _json.dumps(pay_list)
+    tx2 = next(t for t in pay_list if t["razorpay_order_id"] == rp_order_2)
+    assert customer_client.post(f"/api/admin/payments/{tx2['id']}/refund", json={}).status_code == 403
+
+    refund_res = admin_client.post(f"/api/admin/payments/{tx2['id']}/refund", json={"reason": "Customer requested cancellation"})
+    assert refund_res.status_code == 200
+    assert refund_res.get_json()["transaction"]["status"] == "refunded"
+
+    # Duplicate refund blocked (409)
+    assert admin_client.post(f"/api/admin/payments/{tx2['id']}/refund", json={}).status_code == 409
+
+    with app.app_context():
+        assert db.session.get(Order, local_order_2).payment_status == "Refunded"
+        assert db.session.get(Product, pid).stock == orig_stock - 3
+
+    # 10. Production mode blocks Demo Checkout cleanly (403)
+    app.config["ALLOW_DEMO_CHECKOUT"] = False
+    demo_blocked = customer_client.post("/api/orders", json=shipping_payload)
+    assert demo_blocked.status_code == 403
+
+
+def test_25_stage2_search_specs_min_rating_and_checkout_progress(app, client, customer_client):
+    # 1. Search by product specification & autocomplete returns matching product + brands
+    with app.app_context():
+        spec_prod = Product.query.filter(Product.specifications.isnot(None), Product.specifications != "").first()
+        assert spec_prod is not None
+        specs_dict = spec_prod.get_specifications()
+        spec_token = str(next(iter(specs_dict.values()))).split()[0]
+
+    ac_res = client.get(f"/api/products/autocomplete?q={spec_token}")
+    assert ac_res.status_code == 200
+    ac_json = ac_res.get_json()
+    assert "brands" in ac_json
+    assert "suggestions" in ac_json
+
+    search_res = client.get(f"/api/products?search={spec_token}")
+    assert search_res.status_code == 200
+    assert search_res.get_json()["total_products"] >= 1
+
+    # 2. min_rating filter returns only verified-rated products >= min_rating
+    rating_res = client.get("/api/products?min_rating=4.0")
+    assert rating_res.status_code == 200
+    for item in rating_res.get_json()["products"]:
+        assert item["is_rating_verified"] is True
+        assert item["rating"] >= 4.0
+
+    bad_rating = client.get("/api/products?min_rating=invalid")
+    assert bad_rating.status_code == 400
+
+    # 3. Shop HTML renders Verified Customer Rating filter & empty-search category suggestions
+    shop_html = client.get("/shop").get_data(as_text=True)
+    assert "ratingFilterList" in shop_html
+    assert "js-empty-suggest-cat" in shop_html
+
+    # 4. Checkout page renders 4-step progress indicator cleanly
+    chk_html = customer_client.get("/checkout").get_data(as_text=True)
+    assert "checkoutProgress" in chk_html
+    assert "Delivery &amp; Address" in chk_html
+
+
+def test_26_stage3_registered_mobile_consent_ownership_and_payment_failed_sms(app, client, monkeypatch):
+    import urllib.request
+    import json as _json
+    from services.otp_service import notify_order_sms_event
+
+    # 1. Register user WITHOUT sms_opt_in -> defaults strictly to False
+    reg_res = client.post(
+        "/api/register",
+        json={
+            "name": "Kavya Iyer",
+            "email": "kavya@velora.com",
+            "mobile_number": "9876543299",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
+    )
+    assert reg_res.status_code == 201
+    otp_code = reg_res.get_json()["otp_dispatch"]["dev_test_otp"]
+    act_res = client.post(
+        "/api/auth/register/verify-otp",
+        json={"mobile_number": "+919876543299", "otp": otp_code},
+    )
+    assert act_res.status_code == 200
+    assert act_res.get_json()["user"]["is_mobile_verified"] is True
+    assert act_res.get_json()["user"]["sms_opt_in"] is False
+
+    # 2. Place order with a DIFFERENT frontend phone while sms_opt_in=False -> ZERO order SMS sent
+    with app.app_context():
+        pid = Product.query.filter(Product.stock >= 5).first().id
+    assert client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    ord_res = client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Kavya Iyer",
+            "customer_email": "kavya@velora.com",
+            "customer_phone": "+919999999999",
+            "shipping_address": "88 Indiranagar",
+            "city": "Bengaluru",
+            "postal_code": "560038",
+        },
+    )
+    assert ord_res.status_code == 201
+    order_id = ord_res.get_json()["order"]["id"]
+    with app.app_context():
+        assert SmsLog.query.filter_by(order_id=order_id).count() == 0
+
+        # 3. Grant explicit sms_opt_in=True -> transactional SMS goes ONLY to registered mobile (+919876543299), NOT frontend phone
+        user = User.query.filter_by(email="kavya@velora.com").first()
+        user.sms_opt_in = True
+        db.session.commit()
+        order = db.session.get(Order, order_id)
+        sms_1 = notify_order_sms_event(order, "order_confirmed")
+        assert sms_1["mobile_number"] == "+919876543299"
+        # Duplicate protection suppresses second call with identical event/order key
+        sms_dup = notify_order_sms_event(order, "order_confirmed")
+        assert sms_dup["duplicate_prevented"] is True
+
+        # Unverified mobile strictly skips transactional order SMS
+        user.is_mobile_verified = False
+        db.session.commit()
+        assert notify_order_sms_event(order, "order_shipped")["skipped"] is True
+        user.is_mobile_verified = True
+        db.session.commit()
+
+    # 4. Trigger Razorpay payment failure -> sends payment_failed SMS strictly to registered mobile (+919876543299)
+    class _FakeResp:
+        def __init__(self, payload): self._p = payload
+        def read(self): return _json.dumps(self._p).encode("utf-8")
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=15: _FakeResp({"id": "order_RzpFailSms01", "status": "created"}),
+    )
+    app.config["RAZORPAY_KEY_ID"] = "rzp_test_smsFail"
+    app.config["RAZORPAY_KEY_SECRET"] = "secret_smsFail"
+    assert client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    cr = client.post(
+        "/api/payments/razorpay/create-order",
+        json={
+            "customer_name": "Kavya Iyer",
+            "customer_email": "kavya@velora.com",
+            "customer_phone": "+919999999999",
+            "shipping_address": "88 Indiranagar",
+            "city": "Bengaluru",
+            "postal_code": "560038",
+        },
+    ).get_json()
+    fail_res = client.post(
+        "/api/payments/razorpay/failure",
+        json={
+            "razorpay_order_id": cr["razorpay_order_id"],
+            "cancelled": False,
+            "code": "BANK_DECLINED",
+            "reason": "Insufficient balance",
+        },
+    )
+    assert fail_res.status_code == 200
+    with app.app_context():
+        fail_log = SmsLog.query.filter_by(order_id=cr["order_id"], event_type="payment_failed").first()
+        assert fail_log is not None
+        assert fail_log.mobile_number == "+919876543299"
+
+
+def test_27_stage4_customer_account_and_admin_photo_customer_tools(app, client, customer_client, admin_client):
+    # 1. Customer dashboard renders password management, SMS consent toggle, recent orders & cart/wishlist shortcuts
+    acc_html = customer_client.get("/account").get_data(as_text=True)
+    assert "profilePrefsForm" in acc_html
+    assert "changePasswordForm" in acc_html
+    assert "accountLogoutBtn" in acc_html
+
+    # 2. Customer updates profile name & SMS opt-in consent
+    pref_res = customer_client.put("/api/account/profile", json={"name": "Aarav M. Updated", "sms_opt_in": False})
+    assert pref_res.status_code == 200
+    assert pref_res.get_json()["user"]["name"] == "Aarav M. Updated"
+    assert pref_res.get_json()["user"]["sms_opt_in"] is False
+
+    # Restore opt-in
+    assert customer_client.put("/api/account/profile", json={"sms_opt_in": True}).get_json()["user"]["sms_opt_in"] is True
+
+    # 3. Password change validates current password and updates hash securely
+    bad_pw = customer_client.post(
+        "/api/account/password",
+        json={"current_password": "WrongPassword", "new_password": "NewPass@2027", "confirm_password": "NewPass@2027"},
+    )
+    assert bad_pw.status_code == 401
+    good_pw = customer_client.post(
+        "/api/account/password",
+        json={"current_password": "Customer@2026", "new_password": "NewPass@2027", "confirm_password": "NewPass@2027"},
+    )
+    assert good_pw.status_code == 200
+    assert client.post("/api/login", json={"email": "customer@velora.com", "password": "NewPass@2027"}).status_code == 200
+
+    # 4. Admin can flag a product image for review & filter by image_needs_review=true, and edit specifications
+    with app.app_context():
+        p = Product.query.first()
+        pid = p.id
+    flag_res = admin_client.put(f"/api/products/{pid}", json={"image_needs_review": True, "specifications": {"Warranty": "2 Years"}})
+    assert flag_res.status_code == 200
+    assert flag_res.get_json()["product"]["image_needs_review"] is True
+    assert flag_res.get_json()["product"]["specifications"]["Warranty"] == "2 Years"
+
+    flagged_list = admin_client.get("/api/products?image_needs_review=true").get_json()["products"]
+    assert any(item["id"] == pid for item in flagged_list)
+
+    # Clear flag
+    assert admin_client.put(f"/api/products/{pid}", json={"image_needs_review": False}).get_json()["product"]["image_needs_review"] is False
+
+    # 5. Admin customer status management + unauthorized customer access prevention + self-demotion guard
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        adm = User.query.filter_by(email="admin@velora.com").first()
+        cust_id, adm_id = cust.id, adm.id
+
+    assert customer_client.put(f"/api/admin/customers/{cust_id}", json={"is_active": False}).status_code == 403
+    assert admin_client.put(f"/api/admin/customers/{adm_id}", json={"role": "customer"}).status_code == 400
+    susp_res = admin_client.put(f"/api/admin/customers/{cust_id}", json={"is_active": False})
+    assert susp_res.status_code == 200
+    assert susp_res.get_json()["customer"]["is_active"] is False
+    assert admin_client.put(f"/api/admin/customers/{cust_id}", json={"is_active": True}).status_code == 200
+
+
+def test_28_phase9_stage1_razorpay_reconciliation_timeouts_and_live_guard(
+    app, customer_client, admin_client, monkeypatch
+):
+    import json as _json
+    import urllib.request
+    from models.order import PaymentTransaction
+
+    with app.app_context():
+        pid = Product.query.filter(Product.stock >= 5).first().id
+        orig_orders = Order.query.count()
+
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    shipping = {
+        "customer_name": "Aarav Mehta",
+        "customer_email": "customer@velora.com",
+        "customer_phone": "+919876500001",
+        "shipping_address": "12 MG Road",
+        "city": "Bengaluru",
+        "postal_code": "560001",
+    }
+
+    # 1. Live Mode lock: rzp_live_ key must be rejected (403) while PAYMENT_MODE != live
+    app.config["RAZORPAY_KEY_ID"] = "rzp_live_blockedInTest999"
+    app.config["RAZORPAY_KEY_SECRET"] = "secret_live_blocked"
+    live_blocked = customer_client.post("/api/payments/razorpay/create-order", json=shipping)
+    assert live_blocked.status_code == 403
+
+    # 2. Gateway timeout returns clean 504 and rolls back uncommitted order cleanly
+    app.config["RAZORPAY_KEY_ID"] = "rzp_test_stage1Recon123"
+    app.config["RAZORPAY_KEY_SECRET"] = "secret_stage1Recon"
+
+    def raise_timeout(req, timeout=10):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_timeout)
+    tmo_res = customer_client.post("/api/payments/razorpay/create-order", json=shipping)
+    assert tmo_res.status_code == 504
+    with app.app_context():
+        assert Order.query.count() == orig_orders
+
+    # 3. Create awaiting orders and reconcile captured + failed outcomes via Razorpay Orders API
+    class _FakeResp:
+        def __init__(self, payload): self._p = payload
+        def read(self): return _json.dumps(self._p).encode("utf-8")
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    seq = {"n": 0}
+    recon_mode = {"state": "captured", "amount": 0}
+
+    def fake_urlopen(req, timeout=10):
+        if req.full_url.endswith("/v1/orders"):
+            seq["n"] += 1
+            body = _json.loads(req.data.decode("utf-8"))
+            recon_mode["amount"] = body["amount"]
+            return _FakeResp({"id": f"order_Stage1_{seq['n']}", "amount": body["amount"], "status": "created"})
+        if req.full_url.endswith("/payments"):
+            if recon_mode["state"] == "captured":
+                return _FakeResp({
+                    "items": [{"id": "pay_ReconCap01", "status": "captured", "amount": recon_mode["amount"], "method": "upi"}]
+                })
+            return _FakeResp({
+                "items": [{"id": "pay_ReconFail02", "status": "failed", "amount": recon_mode["amount"], "error_code": "BANK_ERR", "error_description": "UPI timeout"}]
+            })
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    c1 = customer_client.post("/api/payments/razorpay/create-order", json=shipping).get_json()
+    with app.app_context():
+        tx1_id = PaymentTransaction.query.filter_by(razorpay_order_id=c1["razorpay_order_id"]).first().id
+
+    assert customer_client.post(f"/api/admin/payments/{tx1_id}/reconcile").status_code == 403
+    r1 = admin_client.post(f"/api/admin/payments/{tx1_id}/reconcile")
+    assert r1.status_code == 200
+    assert r1.get_json()["reconciled"] is True
+    assert r1.get_json()["order"]["payment_status"] == "Paid"
+
+    # Reconciling failed attempt syncs Failed status + emits payment_failed SMS
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code in (200, 201)
+    recon_mode["state"] = "failed"
+    c2 = customer_client.post("/api/payments/razorpay/create-order", json=shipping).get_json()
+    with app.app_context():
+        tx2_id = PaymentTransaction.query.filter_by(razorpay_order_id=c2["razorpay_order_id"]).first().id
+
+    r2 = admin_client.post(f"/api/admin/payments/{tx2_id}/reconcile")
+    assert r2.status_code == 200
+    assert r2.get_json()["reconciled"] is True
+    assert r2.get_json()["order"]["payment_status"] == "Failed"
+    with app.app_context():
+        assert SmsLog.query.filter_by(order_id=c2["order_id"], event_type="payment_failed").first() is not None
+
+
+def test_29_phase9_stage2_stage3_security_hardening(app, client, customer_client, admin_client):
+    import io as _io
+    import pytest as _pt
+    from PIL import Image
+    from app import create_app
+    from models.extras import AuditLog
+
+    # 1. HTTP security headers present on storefront and API responses
+    home_res = client.get("/")
+    assert home_res.status_code == 200
+    assert home_res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert home_res.headers.get("X-Frame-Options") == "SAMEORIGIN"
+    assert "checkout.razorpay.com" in (home_res.headers.get("Content-Security-Policy") or "")
+    assert 'meta name="csrf-token"' in home_res.get_data(as_text=True)
+
+    # 2. CSRF protection enforces X-CSRF-Token when WTF_CSRF_ENABLED=True (and exempts webhooks)
+    app.config["WTF_CSRF_ENABLED"] = True
+    try:
+        no_csrf = customer_client.post("/api/cart", json={"product_id": 1, "quantity": 1})
+        assert no_csrf.status_code == 403
+        # Fetch CSRF token rendered in page
+        html = customer_client.get("/cart").get_data(as_text=True)
+        marker = 'meta name="csrf-token" content="'
+        token = html.split(marker, 1)[1].split('"', 1)[0]
+        with_csrf = customer_client.post(
+            "/api/cart",
+            json={"product_id": 1, "quantity": 1},
+            headers={"X-CSRF-Token": token},
+        )
+        assert with_csrf.status_code == 200
+        # Webhook remains immune to CSRF (uses HMAC signature -> 503 unconfigured instead of 403 CSRF)
+        assert client.post("/api/webhooks/razorpay", data=b"{}", content_type="application/json").status_code == 503
+    finally:
+        app.config["WTF_CSRF_ENABLED"] = False
+
+    # 3. Non-enumeration OTP request & OTP password reset flow
+    unknown_otp = client.post("/api/auth/otp/request", json={"mobile_number": "+919999988888", "purpose": "login"})
+    assert unknown_otp.status_code == 200
+    assert "dev_test_otp" not in unknown_otp.get_json().get("otp_dispatch", {})
+
+    reset_req = client.post("/api/auth/password/reset-request", json={"mobile_number": "+919876500001"})
+    assert reset_req.status_code == 200
+    reset_otp = reset_req.get_json()["otp_dispatch"]["dev_test_otp"]
+    reset_bad = client.post(
+        "/api/auth/password/reset-confirm",
+        json={"mobile_number": "+919876500001", "otp": "000000", "new_password": "ResetPass@2027", "confirm_password": "ResetPass@2027"},
+    )
+    assert reset_bad.status_code == 400
+    reset_ok = client.post(
+        "/api/auth/password/reset-confirm",
+        json={"mobile_number": "+919876500001", "otp": reset_otp, "new_password": "ResetPass@2027", "confirm_password": "ResetPass@2027"},
+    )
+    assert reset_ok.status_code == 200
+    assert client.post("/api/login", json={"email": "customer@velora.com", "password": "ResetPass@2027"}).status_code == 200
+
+    # 4. Upload validation rejects disguised non-image payloads & accepts valid PNG + writes AuditLog
+    bad_upload = admin_client.post(
+        "/api/admin/upload",
+        data={"image": (_io.BytesIO(b"<script>alert(1)</script>"), "evil.png")},
+        content_type="multipart/form-data",
+    )
+    assert bad_upload.status_code == 400
+
+    buf = _io.BytesIO()
+    Image.new("RGB", (8, 8), color=(255, 118, 87)).save(buf, format="PNG")
+    buf.seek(0)
+    good_upload = admin_client.post(
+        "/api/admin/upload",
+        data={"image": (buf, "valid.png")},
+        content_type="multipart/form-data",
+    )
+    assert good_upload.status_code == 201
+    saved_path = good_upload.get_json()["image_url"].lstrip("/")
+    if os.path.exists(saved_path):
+        os.remove(saved_path)
+
+    # Admin audit logs recorded & protected from customers
+    assert customer_client.get("/api/admin/audit-logs").status_code == 403
+    audit_res = admin_client.get("/api/admin/audit-logs")
+    assert audit_res.status_code == 200
+    assert len(audit_res.get_json()["audit_logs"]) >= 1
+
+    # 5. Per-IP sliding-window rate limiter blocks brute-force login flooding
+    for i in range(15):
+        client.post("/api/login", json={"email": "nobody@velora.com", "password": "wrong"})
+    throttled = client.post("/api/login", json={"email": "nobody@velora.com", "password": "wrong"})
+    assert throttled.status_code == 429
+
+    # 6. Production config fails closed if weak dev SECRET_KEY is present
+    from config import ProductionConfig
+    orig_secret = ProductionConfig.SECRET_KEY
+    ProductionConfig.SECRET_KEY = "velora-dev-secret-change-in-production"
+    try:
+        with _pt.raises(RuntimeError):
+            create_app("production")
+    finally:
+        ProductionConfig.SECRET_KEY = orig_secret
+
+    # 7. Health endpoint returns healthy status
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.get_json()["status"] == "healthy"
+    assert health.get_json()["database"] == "connected"
+
+
+def test_30_phase10b_models_constraints_migrations_session_version_and_header_pin(
+    app, client, customer_client
+):
+    from datetime import datetime, timezone
+    import pytest as _pt
+    from sqlalchemy.exc import IntegrityError
+    from database import init_db_and_seed
+    from models import (
+        Banner,
+        CenterInventory,
+        DeliveryPartner,
+        DeliveryZone,
+        FulfillmentCenter,
+        NewsletterSubscriber,
+        OrderStatusHistory,
+        PurchaseOrder,
+        Review,
+        StockMovement,
+        Supplier,
+    )
+
+    with app.app_context():
+        # 1. Verify additive defaults preserve authenticity (no fabricated MRP/barcode/origin/verified claim)
+        prod = Product.query.first()
+        assert prod.verification_status == "unverified"
+        assert prod.mrp is None
+        assert prod.gtin_barcode is None
+
+        # 2. Verify all 10 new Phase 10B models & FKs/relationships persist cleanly
+        sup = Supplier(name="Bharat Essentials Wholesale", code="SUP-BEW-01", city="Mumbai", is_approved=True)
+        db.session.add(sup)
+        db.session.flush()
+        prod.supplier_id = sup.id
+        prod.gtin_barcode = "8901234567890"
+        prod.country_of_origin = "India"
+        prod.mrp = 1999.00
+
+        fc = FulfillmentCenter(code="FC-BLR-01", name="Bengaluru Central Hub", city="Bengaluru", postal_code="560001", supports_quick_commerce=True)
+        db.session.add(fc)
+        db.session.flush()
+
+        zone = DeliveryZone(pincode="560001", city="Bengaluru", zone_name="MG Road Core", fulfillment_center_id=fc.id, delivery_fee=29.00, min_order_amount=199.00, estimated_days=1, is_quick_eligible=True)
+        inv = CenterInventory(fulfillment_center_id=fc.id, product_id=prod.id, stock_quantity=12, reserved_quantity=2, reorder_level=3)
+        partner = DeliveryPartner(name="Rohan Das", phone="+919800011223", vehicle_type="EV Scooter", fulfillment_center_id=fc.id)
+        po = PurchaseOrder(po_number="PO-2026-0001", supplier_id=sup.id, fulfillment_center_id=fc.id, product_id=prod.id, quantity=20, unit_cost=650.00, status="Ordered")
+        mv = StockMovement(product_id=prod.id, fulfillment_center_id=fc.id, change_amount=20, balance_after=prod.stock, movement_type="purchase_receipt", reference_type="purchase_order", reference_id="PO-2026-0001")
+        ban = Banner(title="Monsoon Fresh Drop", image_url="/static/images/hero-banner.jpg", placement="hero", is_active=True)
+        sub = NewsletterSubscriber(email="reader@velora.com", source="homepage")
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        ord_row = Order(
+            order_number="VLR-10B-HIST01",
+            user_id=cust.id,
+            customer_name=cust.name,
+            customer_email=cust.email,
+            customer_phone="+919876500001",
+            subtotal_amount=500,
+            shipping_cost=0,
+            total_amount=500,
+            shipping_address="12 MG Road",
+            city="Bengaluru",
+            postal_code="560001",
+            status="Pending",
+        )
+        db.session.add_all([zone, inv, partner, po, mv, ban, sub, ord_row])
+        db.session.flush()
+        hist = OrderStatusHistory(order_id=ord_row.id, from_status=None, to_status="Pending", note="Order created", changed_by_user_id=cust.id)
+        rev = Review(product_id=prod.id, user_id=cust.id, reviewer_name=cust.name, rating=5, title="Verified test", comment="Matches description cleanly.", is_verified_purchase=True)
+        db.session.add_all([hist, rev])
+        db.session.commit()
+
+        assert len(sup.products) >= 1
+        assert fc.delivery_zones[0].pincode == "560001"
+        assert inv.available_quantity == 10
+        assert ord_row.status_history[0].to_status == "Pending"
+        assert rev.to_dict()["is_verified_purchase"] is True
+        assert prod.to_dict()["gtin_barcode"] == "8901234567890"
+
+        # 3. Verify check/unique constraints reject invalid rows cleanly
+        db.session.add(NewsletterSubscriber(email="reader@velora.com"))
+        with _pt.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        db.session.add(CenterInventory(fulfillment_center_id=fc.id, product_id=prod.id, stock_quantity=-1))
+        with _pt.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 4. Repeatable migration check: re-running init_db_and_seed() raises zero duplicate errors
+        init_db_and_seed()
+
+        # Clean up temporary test supplier ref before exit
+        prod.supplier_id = None
+        db.session.commit()
+
+    # 5. User session_version invalidation check
+    assert customer_client.get("/api/profile").status_code == 200
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        cust.session_version = (cust.session_version or 1) + 1
+        db.session.commit()
+    assert customer_client.get("/api/profile").status_code == 401
+
+    # 6. Header PIN-code selector validation, persistence & HTML render
+    bad_pin = client.post("/api/location/pincode", json={"pincode": "<script>x</script>"})
+    assert bad_pin.status_code == 400
+    good_pin = client.post("/api/location/pincode", json={"pincode": "560001"})
+    assert good_pin.status_code == 200
+    assert good_pin.get_json()["pincode"] == "560001"
+    assert client.get("/api/location/pincode").get_json()["pincode"] == "560001"
+    home_html = client.get("/").get_data(as_text=True)
+    assert "Deliver to 560001" in home_html
+    assert "headerPinBtn" in home_html
+    assert "headerPinPopover" in home_html
+
+    # 7. Foundation CSS for grid/list cards & header PIN exists
+    css_text = client.get("/static/css/style.css").get_data(as_text=True)
+    assert ".product-grid--list" in css_text
+    assert ".pin-pill" in css_text

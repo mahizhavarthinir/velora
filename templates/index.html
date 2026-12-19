@@ -22,11 +22,11 @@
           </div>
           <div>
             <div class="hero__metric-value">Free Delivery</div>
-            <div class="hero__metric-label">On Orders Above $150</div>
+            <div class="hero__metric-label">On Orders Above <span class="js-price" data-inr="999">{{ format_price(999) }}</span></div>
           </div>
           <div>
             <div class="hero__metric-value">Earn Rewards</div>
-            <div class="hero__metric-label">1 Loyalty Pt Per $1</div>
+            <div class="hero__metric-label">1 Loyalty Pt Per <span class="js-price" data-inr="100">{{ format_price(100) }}</span></div>
           </div>
         </div>
       </div>
@@ -79,7 +79,7 @@
         <span class="section__eyebrow">Browse By Department</span>
         <h2 class="section__title">Shop by Category</h2>
       </div>
-      <a href="{{ url_for('products.shop_page') }}" class="link-arrow">View All Categories &rarr;</a>
+      <a href="{{ url_for('products.shop_page') }}" class="link-arrow">View All {{ total_categories_count }} Categories &rarr;</a>
     </div>
 
     <div class="category-grid">
@@ -95,6 +95,28 @@
     </div>
   </div>
 </section>
+
+{% if featured_brands %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Authorized &amp; Curated Brands</span>
+        <h2 class="section__title">Featured Brands</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page') }}" class="link-arrow">Shop All Brands &rarr;</a>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px;">
+      {% for b in featured_brands %}
+      <a href="{{ url_for('products.shop_page', brand=b.name) }}" class="category-card" style="padding:14px; text-align:center;">
+        <div style="font-weight:800; font-size:0.95rem; color:var(--charcoal);">{{ b.name }}</div>
+        <div style="font-size:0.76rem; color:var(--muted); margin-top:4px;">Explore Brand &rarr;</div>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
 
 <section class="section" id="featured">
   <div class="container">

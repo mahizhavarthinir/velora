@@ -64,19 +64,20 @@
       const subtotal = currentSummary.subtotal;
       const shipping = currentSummary.shipping;
       const total = Math.max(0, subtotal + shipping - appliedDiscount);
+      const fmt = (n) => window.VeloraCurrency ? window.VeloraCurrency.format(n) : `\u20B9${Number(n).toFixed(2)}`;
 
-      document.getElementById("cartSubtotal").textContent = `$${subtotal.toFixed(2)}`;
+      document.getElementById("cartSubtotal").textContent = fmt(subtotal);
       document.getElementById("cartShipping").textContent =
-        shipping === 0 ? "Free" : `$${shipping.toFixed(2)}`;
+        shipping === 0 ? "Free" : fmt(shipping);
 
       const discRow = document.getElementById("cartDiscountRow");
       if (appliedDiscount > 0) {
         discRow.style.display = "flex";
-        document.getElementById("cartDiscount").textContent = `-$${appliedDiscount.toFixed(2)}`;
+        document.getElementById("cartDiscount").textContent = `-${fmt(appliedDiscount)}`;
       } else {
         discRow.style.display = "none";
       }
-      document.getElementById("cartTotal").textContent = `$${total.toFixed(2)}`;
+      document.getElementById("cartTotal").textContent = fmt(total);
     }
 
     function renderCart(summary) {
@@ -93,7 +94,8 @@
       emptyEl.style.display = "none";
       contentEl.style.display = "grid";
 
-      const threshold = summary.free_shipping_threshold || 150;
+      const fmt = (n) => window.VeloraCurrency ? window.VeloraCurrency.format(n) : `\u20B9${Number(n).toFixed(2)}`;
+      const threshold = summary.free_shipping_threshold || 999;
       const pct = Math.min(100, Math.round((summary.subtotal / threshold) * 100));
       const progressBox = document.getElementById("shippingProgressBox");
       if (summary.amount_to_free_shipping <= 0) {
@@ -103,7 +105,7 @@
         `;
       } else {
         progressBox.innerHTML = `
-          <div>Add <strong>$${summary.amount_to_free_shipping.toFixed(2)}</strong> more for free express shipping.</div>
+          <div>Add <strong>${fmt(summary.amount_to_free_shipping)}</strong> more for free express shipping.</div>
           <div class="shipping-progress__bar"><div class="shipping-progress__fill" style="width:${pct}%; background:var(--coral);"></div></div>
         `;
       }
@@ -119,7 +121,7 @@
           </a>
           <div>
             <a href="/product/${item.product_id}" class="cart-item__title">${window.VeloraUI.escapeHtml(item.name)}</a>
-            <div class="cart-item__meta">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; $${item.price.toFixed(2)} each &middot; ${item.stock} in stock</div>
+            <div class="cart-item__meta">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; ${fmt(item.price)} each &middot; ${item.stock} in stock</div>
             <div class="cart-item__actions">
               <div class="qty-control">
                 <button type="button" class="js-cart-dec" data-id="${item.product_id}" data-qty="${item.quantity - 1}" aria-label="Decrease quantity">&minus;</button>
@@ -130,13 +132,17 @@
             </div>
           </div>
           <div class="cart-item__price">
-            <div class="cart-item__line-total">$${item.line_total.toFixed(2)}</div>
+            <div class="cart-item__line-total">${fmt(item.line_total)}</div>
           </div>
         </div>
       `
         )
         .join("");
     }
+
+    window.addEventListener("velora:currency-changed", () => {
+      if (currentSummary) renderCart(currentSummary);
+    });
 
     const couponBtn = document.getElementById("applyCartCouponBtn");
     if (couponBtn) {
@@ -248,22 +254,23 @@
       let loyaltyDisc = 0;
       if (useLoyaltyEl && useLoyaltyEl.checked) {
         const availPts = Number(document.body.dataset.loyaltyPoints || 0);
-        const blocks = Math.min(Math.floor(availPts / 100), Math.floor(running / 5));
-        loyaltyDisc = blocks * 5;
+        const blocks = Math.min(Math.floor(availPts / 100), Math.floor(running / 100));
+        loyaltyDisc = blocks * 100;
         running = Math.max(0, running - loyaltyDisc);
       }
 
       const appliedGift = Math.min(giftCardCredit, running);
       running = Math.max(0, running - appliedGift);
+      const fmt = (n) => window.VeloraCurrency ? window.VeloraCurrency.format(n) : `\u20B9${Number(n).toFixed(2)}`;
 
-      document.getElementById("chkSubtotal").textContent = `$${subtotal.toFixed(2)}`;
+      document.getElementById("chkSubtotal").textContent = fmt(subtotal);
       document.getElementById("chkShipping").textContent =
-        shipping === 0 ? "Free" : `$${shipping.toFixed(2)}`;
+        shipping === 0 ? "Free" : fmt(shipping);
 
       const cRow = document.getElementById("chkCouponRow");
       if (couponDiscount > 0) {
         cRow.style.display = "flex";
-        document.getElementById("chkCouponDisc").textContent = `-$${couponDiscount.toFixed(2)}`;
+        document.getElementById("chkCouponDisc").textContent = `-${fmt(couponDiscount)}`;
       } else {
         cRow.style.display = "none";
       }
@@ -271,7 +278,7 @@
       const lRow = document.getElementById("chkLoyaltyRow");
       if (loyaltyDisc > 0) {
         lRow.style.display = "flex";
-        document.getElementById("chkLoyaltyDisc").textContent = `-$${loyaltyDisc.toFixed(2)}`;
+        document.getElementById("chkLoyaltyDisc").textContent = `-${fmt(loyaltyDisc)}`;
       } else {
         lRow.style.display = "none";
       }
@@ -279,12 +286,12 @@
       const gRow = document.getElementById("chkGiftRow");
       if (appliedGift > 0) {
         gRow.style.display = "flex";
-        document.getElementById("chkGiftDisc").textContent = `-$${appliedGift.toFixed(2)}`;
+        document.getElementById("chkGiftDisc").textContent = `-${fmt(appliedGift)}`;
       } else {
         gRow.style.display = "none";
       }
 
-      document.getElementById("chkTotal").textContent = `$${running.toFixed(2)}`;
+      document.getElementById("chkTotal").textContent = fmt(running);
     }
 
     // Saved address quick-fill
@@ -322,7 +329,7 @@
               <div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")} &middot; Qty: ${item.quantity}</div>
             </div>
           </div>
-          <strong>$${item.line_total.toFixed(2)}</strong>
+          <strong class="js-price" data-inr="${Number(item.line_total).toFixed(2)}">${(window.VeloraCurrency ? window.VeloraCurrency.format(item.line_total) : "\u20B9" + item.line_total.toFixed(2))}</strong>
         </div>
       `
         )
@@ -344,6 +351,10 @@
         }
       }
       recalcCheckoutTotals();
+      window.addEventListener("velora:currency-changed", () => {
+        recalcCheckoutTotals();
+        window.VeloraCurrency.refreshAllDomPrices();
+      });
     } catch {
       loadingEl.style.display = "none";
       window.VeloraUI.toast("Could not load checkout.", "error");
@@ -387,14 +398,49 @@
       } else {
         giftCardCredit = data.gift_card.balance;
         activeGiftCardCode = data.gift_card.code;
-        statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">$${giftCardCredit.toFixed(2)} gift balance applied!</span>`;
+        statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraCurrency.format(giftCardCredit)} gift balance applied!</span>`;
       }
       recalcCheckoutTotals();
+    });
+
+    window.addEventListener("velora:currency-changed", () => {
+      recalcCheckoutTotals();
+      window.VeloraCurrency.refreshAllDomPrices();
     });
 
     const loyaltyToggle = document.getElementById("chkUseLoyalty");
     if (loyaltyToggle) {
       loyaltyToggle.addEventListener("change", recalcCheckoutTotals);
+    }
+
+    function getIdempotencyKey() {
+      let key = sessionStorage.getItem("velora_rzp_idem_key");
+      if (!key) {
+        key = "vlr_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+        sessionStorage.setItem("velora_rzp_idem_key", key);
+      }
+      return key;
+    }
+
+    const rzpConfigured = form.dataset.razorpayConfigured === "true";
+    const paySelect = document.getElementById("chkPaymentMethod");
+    const submitBtn = document.getElementById("placeOrderBtn");
+    if (paySelect && !rzpConfigured && form.dataset.allowDemo === "true") {
+      paySelect.value = "Demo Card";
+    }
+    if (submitBtn && paySelect) {
+      const stepPayEl = document.getElementById("checkoutStepPay");
+      const syncBtnLabel = () => {
+        submitBtn.textContent = paySelect.value === "Razorpay" ? "Pay Securely with Razorpay" : "Place Order";
+      };
+      syncBtnLabel();
+      paySelect.addEventListener("change", () => {
+        syncBtnLabel();
+        if (stepPayEl) stepPayEl.classList.add("is-active");
+      });
+      paySelect.addEventListener("focus", () => {
+        if (stepPayEl) stepPayEl.classList.add("is-active");
+      });
     }
 
     form.addEventListener("submit", async (e) => {
@@ -430,6 +476,118 @@
         return;
       }
 
+      if (payload.payment_method === "Razorpay") {
+        btn.disabled = true;
+        btn.textContent = "Initializing Razorpay...";
+        try {
+          payload.idempotency_key = getIdempotencyKey();
+          const res = await fetch("/api/payments/razorpay/create-order", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            errEl.textContent = data.error || "Unable to initialize Razorpay checkout.";
+            btn.disabled = false;
+            btn.textContent = "Pay Securely with Razorpay";
+            return;
+          }
+
+          if (typeof window.Razorpay !== "function") {
+            errEl.textContent = "Razorpay Checkout SDK could not be loaded. Check internet connection and try again.";
+            btn.disabled = false;
+            btn.textContent = "Pay Securely with Razorpay";
+            return;
+          }
+
+          const options = {
+            key: data.key_id,
+            amount: data.amount_paise,
+            currency: data.currency || "INR",
+            name: "VELORA",
+            description: `Order ${data.order_number}`,
+            order_id: data.razorpay_order_id,
+            prefill: data.prefill || {},
+            theme: { color: "#FF7657" },
+            modal: {
+              ondismiss: async () => {
+                await fetch("/api/payments/razorpay/failure", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    razorpay_order_id: data.razorpay_order_id,
+                    cancelled: true,
+                    code: "CHECKOUT_DISMISSED",
+                    reason: "Payment cancelled by customer in Razorpay modal.",
+                  }),
+                });
+                sessionStorage.removeItem("velora_rzp_idem_key");
+                errEl.textContent = "Payment cancelled. Your cart items are still saved.";
+                btn.disabled = false;
+                btn.textContent = "Pay Securely with Razorpay";
+              },
+            },
+            handler: async (rzpResponse) => {
+              btn.disabled = true;
+              btn.textContent = "Verifying Payment...";
+              try {
+                const vRes = await fetch("/api/payments/razorpay/verify", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    razorpay_order_id: rzpResponse.razorpay_order_id,
+                    razorpay_payment_id: rzpResponse.razorpay_payment_id,
+                    razorpay_signature: rzpResponse.razorpay_signature,
+                  }),
+                });
+                const vData = await vRes.json();
+                if (!vRes.ok) {
+                  errEl.textContent = vData.error || "Payment verification failed.";
+                  btn.disabled = false;
+                  btn.textContent = "Pay Securely with Razorpay";
+                  return;
+                }
+                sessionStorage.removeItem("velora_coupon_code");
+                sessionStorage.removeItem("velora_rzp_idem_key");
+                window.VeloraUI.updateCartBadge(0);
+                window.location.href = `/order-success/${vData.order.id}`;
+              } catch {
+                errEl.textContent = "Network error while verifying payment.";
+                btn.disabled = false;
+                btn.textContent = "Pay Securely with Razorpay";
+              }
+            },
+          };
+
+          const rzp = new window.Razorpay(options);
+          rzp.on("payment.failed", async (failEv) => {
+            const errInfo = (failEv && failEv.error) || {};
+            await fetch("/api/payments/razorpay/failure", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                razorpay_order_id: data.razorpay_order_id,
+                cancelled: false,
+                code: errInfo.code || "PAYMENT_FAILED",
+                reason: errInfo.description || errInfo.reason || "Payment declined by gateway.",
+              }),
+            });
+            sessionStorage.removeItem("velora_rzp_idem_key");
+            errEl.textContent = errInfo.description || "Payment failed. Please try another payment method.";
+            btn.disabled = false;
+            btn.textContent = "Pay Securely with Razorpay";
+          });
+          rzp.open();
+          return;
+        } catch {
+          errEl.textContent = "Network error while connecting to Razorpay.";
+          btn.disabled = false;
+          btn.textContent = "Pay Securely with Razorpay";
+          return;
+        }
+      }
+
       btn.disabled = true;
       btn.textContent = "Confirming Order...";
       try {
@@ -444,6 +602,7 @@
           return;
         }
         sessionStorage.removeItem("velora_coupon_code");
+        sessionStorage.removeItem("velora_rzp_idem_key");
         window.VeloraUI.updateCartBadge(0);
         // Redirect to dedicated 3D gift-box & confetti celebration page ONLY after DB commit succeeds
         window.location.href = `/order-success/${data.order.id}`;
@@ -451,7 +610,7 @@
         errEl.textContent = "Network error. Please try again.";
       } finally {
         btn.disabled = false;
-        btn.textContent = "Place Order";
+        btn.textContent = paySelect && paySelect.value === "Razorpay" ? "Pay Securely with Razorpay" : "Place Order";
       }
     });
   }

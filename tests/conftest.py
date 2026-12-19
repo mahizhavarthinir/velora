@@ -2,11 +2,13 @@ import os
 import pytest
 from app import create_app
 from database import db, init_db_and_seed
+from services.security_service import reset_rate_limits
 
 
 @pytest.fixture()
 def app(monkeypatch):
     # Ensure test isolation regardless of local .env admin credentials
+    reset_rate_limits()
     monkeypatch.setenv("ADMIN_EMAIL", "admin@velora.com")
     monkeypatch.setenv("ADMIN_PASSWORD", "Admin@Velora2026")
     application = create_app("testing")

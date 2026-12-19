@@ -6,6 +6,27 @@
   <div class="container">
     <h1 class="page-hero__title">Checkout</h1>
     <p class="page-hero__subtitle">Choose your delivery slot, apply rewards, and place your order.</p>
+    <nav class="checkout-progress" id="checkoutProgress" aria-label="Checkout progress">
+      <a href="{{ url_for('cart.cart_page') }}" class="checkout-step is-done">
+        <span class="checkout-step__num">&#10003;</span>
+        <span>1. Cart</span>
+      </a>
+      <span class="checkout-step__line is-done"></span>
+      <div class="checkout-step is-active" data-step="2">
+        <span class="checkout-step__num">2</span>
+        <span>Delivery &amp; Address</span>
+      </div>
+      <span class="checkout-step__line"></span>
+      <div class="checkout-step" data-step="3" id="checkoutStepPay">
+        <span class="checkout-step__num">3</span>
+        <span>Payment</span>
+      </div>
+      <span class="checkout-step__line"></span>
+      <div class="checkout-step" data-step="4">
+        <span class="checkout-step__num">4</span>
+        <span>Confirmation</span>
+      </div>
+    </nav>
   </div>
 </section>
 
@@ -22,7 +43,10 @@
   </div>
 
   <div id="checkoutLayout" class="checkout-layout" style="display:none;">
-    <form id="checkoutForm" class="card-panel" novalidate>
+    <form id="checkoutForm" class="card-panel" novalidate
+      data-razorpay-configured="{{ 'true' if payment_config.configured else 'false' }}"
+      data-payment-mode="{{ payment_config.mode }}"
+      data-allow-demo="{{ 'true' if payment_config.allow_demo_checkout else 'false' }}">
       {% if saved_addresses %}
       <div style="margin-bottom:24px; padding-bottom:18px; border-bottom:1px solid var(--border);">
         <div class="form-label" style="margin-bottom:10px;">Saved Delivery Addresses (Click to fill)</div>
@@ -103,23 +127,35 @@
         </div>
       </div>
 
-      <!-- Demo Payment Selector -->
-      <h3 style="font-size:1.05rem; font-weight:800; margin:14px 0 10px;">Demo Payment Method</h3>
+      <!-- Payment Method Selector -->
+      <h3 style="font-size:1.05rem; font-weight:800; margin:14px 0 10px;">Payment Method</h3>
       <div class="form-group">
         <select id="chkPaymentMethod" class="select">
-          <option value="Demo Card">Demo Credit / Debit Card (No real charge)</option>
-          <option value="Demo UPI">Demo Instant UPI</option>
-          <option value="Demo Cash on Delivery">Cash on Delivery (Demo)</option>
+          <option value="Razorpay">Razorpay Online Payment &mdash; UPI, Cards, NetBanking, Wallets (INR &#8377;)</option>
+          {% if payment_config.allow_demo_checkout %}
+          <option value="Demo Card">Demo Credit / Debit Card (Development Mode Only)</option>
+          <option value="Demo UPI">Demo Instant UPI (Development Mode Only)</option>
+          <option value="Demo Cash on Delivery">Cash on Delivery (Development Demo Only)</option>
+          {% endif %}
         </select>
       </div>
 
-      <div style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:13px 15px; margin-bottom:18px; font-size:0.85rem; color:var(--charcoal);">
-        <strong>Safe Demo Checkout Mode:</strong> No real card details or payment processing are used. Orders persist directly in MySQL `velora_db`.
+      <div id="checkoutGatewayNotice" style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:13px 15px; margin-bottom:18px; font-size:0.85rem; color:var(--charcoal);">
+        {% if payment_config.configured %}
+        <strong>Razorpay Secure Checkout ({{ 'Live Mode' if payment_config.key_type == 'live' else 'Test Mode' }}):</strong>
+        Pay securely in <strong>INR (&#8377;)</strong> via UPI, Credit/Debit Cards, NetBanking, or Wallets. Signatures are verified on the server before confirming your order.
+        {% elif payment_config.allow_demo_checkout %}
+        <strong>Development Mode Notice:</strong>
+        Razorpay keys (<code>RAZORPAY_KEY_ID</code> / <code>RAZORPAY_KEY_SECRET</code>) are not configured in <code>.env</code> yet. Select a <strong>Demo</strong> option above to test local checkout, or add your Razorpay Test Mode keys to enable real gateway checkout.
+        {% else %}
+        <strong>Payment Gateway Pending:</strong>
+        Online Razorpay checkout requires valid server payment credentials.
+        {% endif %}
       </div>
 
       <div class="form-error" id="checkoutError" style="margin-bottom:14px;"></div>
 
-      <button type="submit" id="placeOrderBtn" class="btn btn--primary btn--lg btn--full">Place Order</button>
+      <button type="submit" id="placeOrderBtn" class="btn btn--primary btn--lg btn--full">Pay &amp; Place Order</button>
     </form>
 
     <aside class="card-panel">
@@ -149,36 +185,37 @@
         {% if current_user and (current_user.loyalty_points or 0) >= 100 %}
         <label style="display:flex; align-items:center; gap:8px; font-size:0.86rem; cursor:pointer; background:var(--gold-soft); padding:10px 12px; border-radius:8px;">
           <input type="checkbox" id="chkUseLoyalty">
-          <span>Redeem Loyalty Points (<strong>{{ current_user.loyalty_points }} pts</strong> available; 100 pts = $5 off)</span>
+          <span>Redeem Loyalty Points (<strong>{{ current_user.loyalty_points }} pts</strong> available; 100 pts = <span class="js-price" data-inr="100">{{ format_price(100) }}</span> off)</span>
         </label>
         {% endif %}
       </div>
 
       <div class="summary-row">
         <span>Subtotal</span>
-        <strong id="chkSubtotal">$0.00</strong>
+        <strong id="chkSubtotal">{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row">
         <span>Shipping</span>
-        <strong id="chkShipping">$0.00</strong>
+        <strong id="chkShipping">{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row" id="chkCouponRow" style="display:none; color:var(--success);">
         <span>Coupon Discount</span>
-        <strong id="chkCouponDisc">-$0.00</strong>
+        <strong id="chkCouponDisc">-{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row" id="chkLoyaltyRow" style="display:none; color:var(--success);">
         <span>Loyalty Savings</span>
-        <strong id="chkLoyaltyDisc">-$0.00</strong>
+        <strong id="chkLoyaltyDisc">-{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row" id="chkGiftRow" style="display:none; color:var(--success);">
         <span>Gift Card Credit</span>
-        <strong id="chkGiftDisc">-$0.00</strong>
+        <strong id="chkGiftDisc">-{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row summary-row--total">
         <span>Final Amount</span>
-        <span id="chkTotal">$0.00</span>
+        <span id="chkTotal">{{ format_price(0) }}</span>
       </div>
     </aside>
   </div>
 </section>
+<script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
 {% endblock %}
