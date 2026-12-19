@@ -54,7 +54,9 @@ def _razorpay_api_call(method: str, path: str, payload: dict | None = None) -> d
             503,
         )
     if key_id.startswith("rzp_live_") and (
-        mode != "live" or bool(current_app.config.get("ALLOW_DEMO_CHECKOUT", False))
+        mode != "live"
+        or bool(current_app.config.get("ALLOW_DEMO_CHECKOUT", False))
+        or not bool(current_app.config.get("ALLOW_RAZORPAY_LIVE_MODE", False))
     ):
         current_app.logger.warning("Blocked rzp_live_ call while Razorpay Live Mode is disabled.")
         raise OrderError(

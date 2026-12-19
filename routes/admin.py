@@ -1292,3 +1292,56 @@ def api_admin_analytics_export():
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# ----------------- Phase 10K Admin-Only Operational Diagnostics -----------------
+@admin_bp.route("/api/admin/diagnostics", methods=["GET"])
+@admin_required
+def api_admin_diagnostics():
+    import time as _time
+    from sqlalchemy import text
+    from services.notification_service import get_email_readiness, get_worker_health
+    from services.supply_chain_service import get_low_stock_alerts_and_suggestions
+    from services.tax_service import get_gst_readiness_report
+
+    t0 = _time.perf_counter()
+    db.session.execute(text("SELECT 1"))
+    db_ping_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+
+    provider = (current_app.config.get("SMS_PROVIDER") or "development").lower()
+    msg91_ready = {
+        "provider": provider,
+        "auth_key_configured": bool(current_app.config.get("MSG91_AUTH_KEY")),
+        "pe_id_configured": bool(current_app.config.get("MSG91_DLT_PE_ID")),
+        "webhook_secret_configured": bool(current_app.config.get("MSG91_WEBHOOK_SECRET")),
+    }
+    msg91_ready["production_ready"] = (
+        provider == "msg91"
+        and msg91_ready["auth_key_configured"]
+        and msg91_ready["pe_id_configured"]
+        and msg91_ready["webhook_secret_configured"]
+    )
+
+    inv_alerts = get_low_stock_alerts_and_suggestions(global_threshold=5)
+    return jsonify(
+        {
+            "environment": "testing" if current_app.config.get("TESTING") else ("development" if current_app.debug else "production"),
+            "debug_enabled": bool(current_app.debug),
+            "demo_checkout_enabled": bool(current_app.config.get("ALLOW_DEMO_CHECKOUT", False)),
+            "session_cookie_secure": bool(current_app.config.get("SESSION_COOKIE_SECURE", False)),
+            "trust_proxy_count": int(current_app.config.get("TRUST_PROXY_COUNT", 0) or 0),
+            "database": {
+                "connected": True,
+                "dialect": db.engine.dialect.name,
+                "ping_ms": db_ping_ms,
+            },
+            "worker_health": get_worker_health(),
+            "payment_gateway": get_razorpay_config(),
+            "notification_providers": {
+                "sms": msg91_ready,
+                "email": get_email_readiness(),
+            },
+            "inventory_health": inv_alerts.get("summary", {}),
+            "gst_readiness": get_gst_readiness_report(),
+        }
+    ), 200

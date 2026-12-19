@@ -17,10 +17,18 @@ SAFE_HTTP_METHODS = {"GET", "HEAD", "OPTIONS", "TRACE"}
 
 
 def get_client_ip() -> str:
-    """Resolve client IP cleanly (respects first X-Forwarded-For hop behind trusted reverse proxy)."""
-    fwd = (request.headers.get("X-Forwarded-For") or "").strip()
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
+    """Resolve client IP cleanly; only honor X-Forwarded-For when reverse-proxy trust is enabled."""
+    try:
+        trust_count = int(current_app.config.get("TRUST_PROXY_COUNT", 0) or 0)
+    except (TypeError, ValueError):
+        trust_count = 0
+    if trust_count > 0:
+        fwd = (request.headers.get("X-Forwarded-For") or "").strip()
+        if fwd:
+            hops = [h.strip() for h in fwd.split(",") if h.strip()]
+            if hops:
+                idx = max(0, len(hops) - trust_count)
+                return hops[idx][:64]
     return (request.remote_addr or "127.0.0.1")[:64]
 
 
@@ -100,6 +108,13 @@ def apply_security_headers(response):
         "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; "
         "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com;",
     )
+    if request.path.startswith("/static/") and not bool(current_app.debug):
+        response.headers["Cache-Control"] = "public, max-age=3600"
+    elif any(
+        request.path.startswith(p)
+        for p in ("/api/auth", "/api/admin", "/api/orders", "/api/notifications", "/api/profile", "/api/account", "/api/payments")
+    ):
+        response.headers["Cache-Control"] = "no-store, private"
     return response
 
 

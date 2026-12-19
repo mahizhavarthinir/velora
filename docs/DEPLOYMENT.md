@@ -1,49 +1,70 @@
-# VELORA Production Deployment, Backup & Rollback Guide
+# VELORA Production Deployment, Render Setup, Backup & Rollback Guide
 
-## 1. Pre-Deployment Checklist
-1. Confirm `.env` is configured outside Git (never commit `.env`):
-   - Set `FLASK_ENV=production` and `FLASK_DEBUG=0`.
-   - Set a cryptographically random `SECRET_KEY` (>= 32 hex/URL-safe characters). Startup fails closed if left at the dev default.
-   - Configure MySQL 8.4+ (`DB_HOST`, `DB_PORT`, `DB_NAME=velora_db`, `DB_USER`, `DB_PASSWORD`).
-   - Configure Razorpay (`PAYMENT_MODE=test` for staging/sandbox; switch `PAYMENT_MODE=live` + `rzp_live_...` keys only with explicit business authorization).
-   - Configure MSG91 + TRAI DLT (`SMS_PROVIDER=msg91`, `MSG91_AUTH_KEY`, `MSG91_DLT_PE_ID`, `MSG91_WEBHOOK_SECRET`, and all DLT Template IDs).
-2. Run incremental schema migrations (never drops tables):
-   ```powershell
-   .\.venv\Scripts\flask.exe --app app init-db
-   ```
-3. Run the automated verification suite:
-   ```powershell
-   .\.venv\Scripts\python.exe -m pytest -v
-   ```
+## 1. GitHub Repository & Pre-Deployment Checklist
+Before pushing or creating a Render web service (NOTE: do not commit `.env`, `backups/`, `logs/`, or `services/.fx_cache.json`):
+1. Confirm `.gitignore` excludes `.env`, `*.env.local`, `backups/`, `logs/`, `static/images/uploads/`, `*.log`, `*.sqlite`, `*.db`.
+2. Confirm zero secrets exist in tracked files (`git ls-files` audit).
+3. Run incremental migrations (`flask --app app init-db`) and full regression tests (`pytest -v`).
 
-## 2. Running in Production (WSGI)
-### Windows (Waitress)
-```powershell
-.\.venv\Scripts\python.exe wsgi.py
-# Or explicitly:
-.\.venv\Scripts\waitress-serve.exe --host=127.0.0.1 --port=5000 --threads=8 wsgi:application
-```
-### Linux (Gunicorn + Nginx)
-```bash
-gunicorn -w 4 -b 127.0.0.1:5000 --timeout 60 wsgi:application
-```
-Place Nginx in front for TLS termination using `deploy/nginx.conf.example`.
+---
 
-## 3. Health Checks & Logs
-- **Readiness Endpoint**: `GET /api/health` returns `200 {"status": "healthy", "database": "connected", ...}` or `503` if MySQL is unreachable.
-- **Rotating Logs**: Stored in `logs/velora.log` (git-ignored, 2 MB rotation x 5 backups). Payment/API secrets are never logged.
+## 2. Render Web Service Configuration (Prepared — Not Yet Deployed)
+- **Runtime**: Python 3.11+
+- **Build Command**:
+  ```bash
+  pip install -r requirements.txt && flask --app app init-db
+  ```
+- **Start Command (Linux / Render)**:
+  ```bash
+  gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT --timeout 60 wsgi:application
+  ```
+  *(Use 1 worker with threads unless outbox jobs are moved to an external Redis/Celery worker — see single-instance worker note in `docs/PHASE10K_PRODUCTION_READINESS.md`.)*
+- **Start Command (Windows Local / Waitress)**:
+  ```powershell
+  .\.venv\Scripts\python.exe wsgi.py
+  ```
+- **Health Check Path**: `/api/health` (returns HTTP `200` `{"status": "healthy", "database": "connected"}` or `503` if MySQL unreachable).
+- **Proxy & HTTPS Settings**: Set `TRUST_PROXY_COUNT=1`, `FLASK_ENV=production`, `FLASK_DEBUG=0` (Render terminates TLS and injects `X-Forwarded-Proto` / `X-Forwarded-For`, handled by Werkzeug `ProxyFix`).
 
-## 4. Automated Backups & Non-Destructive Restore Verification
-```powershell
-# Create timestamped backup + verify non-destructive dry-run restore
-.\.venv\Scripts\python.exe scripts\backup_db.py
+---
 
-# Verify any existing backup file
-.\.venv\Scripts\python.exe scripts\backup_db.py --verify backups\velora_db_backup_pre_phase9_*.json
-```
+## 3. External Managed MySQL 8.0+ Hosting Requirements
+Render does not bundle managed MySQL; connect an external MySQL 8.0/8.4+ instance (e.g., AWS RDS, Aiven, DigitalOcean Managed MySQL, or Railway MySQL) with:
+- `utf8mb4` character set (`utf8mb4_unicode_ci` collation)
+- TLS/SSL connection string in `DATABASE_URL` or `DB_HOST` / `DB_PORT` / `DB_NAME=velora_db` / `DB_USER` / `DB_PASSWORD`
+- Pool & timeout defaults in `config.py`: `DB_POOL_SIZE=10`, `DB_MAX_OVERFLOW=20`, `DB_CONNECT_TIMEOUT=10`, `DB_READ_TIMEOUT=30`, `DB_WRITE_TIMEOUT=30`.
 
-## 5. Rollback Procedure
-1. **Code Rollback**:
-   - Switch back to `backup/pre-phase8` (or desired Git commit/tag) and restart Waitress/Gunicorn.
-2. **Database Recovery**:
-   - Restore MySQL from `mysqldump` snapshot or the verified JSON backup in `backups/` after stopping incoming write traffic.
+---
+
+## 4. Required Production Environment Variables
+Configure in Render Dashboard (never commit to Git):
+- Core: `FLASK_ENV=production`, `FLASK_DEBUG=0`, `SECRET_KEY=<32+ char CSPRNG secret>`, `TRUST_PROXY_COUNT=1`, `ADMIN_EMAIL`, `ADMIN_PASSWORD=<strong unique password>`
+- Database: `DATABASE_URL` (or `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`)
+- Payments (keep Test Mode until explicit business verification): `PAYMENT_MODE=test`, `ALLOW_RAZORPAY_LIVE_MODE=false`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+- SMS & Email: `SMS_PROVIDER=msg91` (plus `MSG91_*` & DLT template IDs), `EMAIL_PROVIDER=smtp` (plus `SMTP_*` & `EMAIL_FROM_*`)
+- Tax: `STRICT_GST_REQUIRED=false` (set `true` only after configuring verified GST rates & HSN codes across sold catalog SKUs)
+
+---
+
+## 5. Static Files, Domain, DNS & HTTPS
+- Static assets (`/static/css/`, `/static/js/`, `/static/images/`) are served cleanly with `Cache-Control: public, max-age=3600`.
+- **Media Storage Warning**: Render's container filesystem is ephemeral on redeploys; user-uploaded review/return evidence images in `static/images/uploads/` require persistent disk mounting (`/var/data/uploads`) or external object storage (S3/R2) before public launch.
+- Custom Domain & HTTPS: Point domain DNS `CNAME` / `ALIAS` to Render service hostname and verify automatic Let's Encrypt certificate provisioning.
+
+---
+
+## 6. Logs, Automated Backups & Retention
+- **Structured Logs**: Written to stdout + `logs/velora.log` (2 MB rotation x 5) tagged with `[req=<X-Request-ID>]`.
+- **Automated Backup & Dry-Run Restore Verification**:
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\backup_db.py
+  .\.venv\Scripts\python.exe scripts\backup_db.py --verify backups\<backup_file>.json
+  ```
+- **Retention Guidance**:
+  - Production database backups: daily automated `mysqldump --single-transaction --routines --triggers` snapshots retained 7 days daily, 4 weeks weekly, and encrypted offsite before schema migrations.
+
+---
+
+## 7. Rollback Procedure
+1. **Application Rollback**: In Render, click **Rollback to previous commit/deploy** (or locally `git checkout <previous-verified-commit>` and restart WSGI server).
+2. **Database Rollback**: Schema migrations are additive (`ADD COLUMN` / `CREATE TABLE`), preserving backward compatibility. If data rollback is required, put app in maintenance mode, restore the pre-deploy `mysqldump` snapshot (or verified `backups/` JSON export), and re-verify `/api/health` and row counts before resuming traffic.

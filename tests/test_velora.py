@@ -4141,6 +4141,233 @@ def test_45_phase10j_suppliers_pos_goods_receipts_alerts_and_regressions(
         assert AuditLog.query.filter_by(action="purchase_order_created").count() >= 1
 
 
+def test_46_phase10k_production_config_proxy_health_errors_and_diagnostics(app, client, monkeypatch):
+    import pytest
+    from werkzeug.security import generate_password_hash
+    from app import create_app
+    from config import ProductionConfig
+    from services.security_service import get_client_ip
+
+    orig = {
+        "SECRET_KEY": ProductionConfig.SECRET_KEY,
+        "DEBUG": ProductionConfig.DEBUG,
+        "TESTING": ProductionConfig.TESTING,
+        "ALLOW_DEMO_CHECKOUT": ProductionConfig.ALLOW_DEMO_CHECKOUT,
+        "SESSION_COOKIE_SECURE": ProductionConfig.SESSION_COOKIE_SECURE,
+        "PAYMENT_MODE": ProductionConfig.PAYMENT_MODE,
+        "ALLOW_RAZORPAY_LIVE_MODE": ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE,
+        "SQLALCHEMY_DATABASE_URI": ProductionConfig.SQLALCHEMY_DATABASE_URI,
+        "SQLALCHEMY_ENGINE_OPTIONS": ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS,
+    }
+    try:
+        ProductionConfig.SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
+        ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS = {}
+
+        # 1. Fail-closed checks on insecure production settings
+        ProductionConfig.SECRET_KEY = "velora-dev-secret-change-in-production"
+        with pytest.raises(RuntimeError, match="SECRET_KEY"):
+            create_app("production")
+
+        ProductionConfig.SECRET_KEY = "Strong-Prod-Secret-Key-With-32Plus-Chars!"
+        ProductionConfig.DEBUG = True
+        with pytest.raises(RuntimeError, match="DEBUG"):
+            create_app("production")
+        ProductionConfig.DEBUG = False
+
+        ProductionConfig.ALLOW_DEMO_CHECKOUT = True
+        with pytest.raises(RuntimeError, match="ALLOW_DEMO_CHECKOUT"):
+            create_app("production")
+        ProductionConfig.ALLOW_DEMO_CHECKOUT = False
+
+        ProductionConfig.SESSION_COOKIE_SECURE = False
+        with pytest.raises(RuntimeError, match="SESSION_COOKIE_SECURE"):
+            create_app("production")
+        ProductionConfig.SESSION_COOKIE_SECURE = True
+
+        ProductionConfig.PAYMENT_MODE = "live"
+        ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE = False
+        with pytest.raises(RuntimeError, match="ALLOW_RAZORPAY_LIVE_MODE"):
+            create_app("production")
+        ProductionConfig.PAYMENT_MODE = "test"
+
+        monkeypatch.setenv("ADMIN_PASSWORD", "admin123")
+        with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+            create_app("production")
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+
+        # Valid hardened ProductionConfig passes startup cleanly
+        prod_app = create_app("production")
+        assert prod_app.debug is False
+        assert prod_app.config["SESSION_COOKIE_SECURE"] is True
+        assert prod_app.config["ALLOW_DEMO_CHECKOUT"] is False
+    finally:
+        for k, v in orig.items():
+            setattr(ProductionConfig, k, v)
+
+    # 2. Proxy spoofing protection in get_client_ip()
+    with app.test_request_context(
+        "/",
+        environ_base={"REMOTE_ADDR": "10.0.0.5"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    ):
+        app.config["TRUST_PROXY_COUNT"] = 0
+        assert get_client_ip() == "10.0.0.5"
+        app.config["TRUST_PROXY_COUNT"] = 1
+        assert get_client_ip() == "203.0.113.99"
+        app.config["TRUST_PROXY_COUNT"] = 0
+
+    # 3. Public /api/health returns minimal non-sensitive schema & X-Request-ID
+    health = client.get("/api/health", headers={"X-Request-ID": "req_phase10k_probe"})
+    assert health.status_code == 200
+    assert health.headers.get("X-Request-ID") == "req_phase10k_probe"
+    h_json = health.get_json()
+    assert set(h_json.keys()) == {"status", "database", "timestamp"}
+    assert h_json["status"] == "healthy"
+    assert h_json["database"] == "connected"
+
+    # 4. Cache-Control & JSON 404 error safety
+    static_res = client.get("/static/css/style.css")
+    assert static_res.status_code == 200
+    assert "max-age=3600" in (static_res.headers.get("Cache-Control") or "")
+
+    not_found_res = client.get("/api/phase10k-does-not-exist")
+    assert not_found_res.status_code == 404
+    assert "Traceback" not in not_found_res.get_data(as_text=True)
+
+    # 5. /api/admin/diagnostics RBAC & Cache-Control: no-store
+    assert client.get("/api/admin/diagnostics").status_code == 401
+
+    with app.app_context():
+        cust = User.query.filter_by(email="diag_cust@velora.com").first()
+        if not cust:
+            cust = User(name="Diag Customer", email="diag_cust@velora.com", role="customer")
+            cust.set_password("StrongPass!123")
+            db.session.add(cust)
+        partner = User.query.filter_by(email="diag_partner@velora.com").first()
+        if not partner:
+            partner = User(name="Diag Partner", email="diag_partner@velora.com", role="delivery_partner")
+            partner.set_password("StrongPass!123")
+            db.session.add(partner)
+        adm = User.query.filter_by(email="diag_admin@velora.com").first()
+        if not adm:
+            adm = User(name="Diag Admin", email="diag_admin@velora.com", role="admin")
+            adm.set_password("StrongPass!123")
+            db.session.add(adm)
+        db.session.commit()
+        cust_id, partner_id, adm_id = cust.id, partner.id, adm.id
+
+    cust_c = app.test_client()
+    with cust_c.session_transaction() as s:
+        s["user_id"] = cust_id
+        s["user_role"] = "customer"
+    assert cust_c.get("/api/admin/diagnostics").status_code == 403
+
+    partner_c = app.test_client()
+    with partner_c.session_transaction() as s:
+        s["user_id"] = partner_id
+        s["user_role"] = "delivery_partner"
+    assert partner_c.get("/api/admin/diagnostics").status_code == 403
+
+    adm_c = app.test_client()
+    with adm_c.session_transaction() as s:
+        s["user_id"] = adm_id
+        s["user_role"] = "admin"
+    diag = adm_c.get("/api/admin/diagnostics")
+    assert diag.status_code == 200
+    assert "no-store" in (diag.headers.get("Cache-Control") or "")
+    dj = diag.get_json()
+    assert dj["worker_health"]["single_instance_only"] is True
+    assert "database" in dj and "gst_readiness" in dj and "payment_gateway" in dj
+
+
+def test_47_phase10k_workers_db_failure_backup_restore_and_live_mode_lock(app, client, monkeypatch):
+    import json
+    from pathlib import Path
+    import pytest
+    from sqlalchemy import text as sa_text
+    from models.notifications import NotificationOutbox
+    from services.notification_service import (
+        get_worker_health,
+        recover_pending_outbox,
+        reset_worker_shutdown_for_tests,
+        shutdown_notification_workers,
+    )
+    from services.order_service import OrderError
+    from services.razorpay_service import _razorpay_api_call
+    from services.tax_service import get_gst_readiness_report
+    from scripts.backup_db import verify_backup_restore_non_destructive
+
+    # 1. Simulated DB outage returns safe 503 JSON without traceback
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Simulated MySQL outage with internal host secret")
+
+    monkeypatch.setattr(db.session, "execute", _boom)
+    fail_health = client.get("/api/health")
+    assert fail_health.status_code == 503
+    fj = fail_health.get_json()
+    assert fj == {"status": "unhealthy", "database": "unreachable"}
+    assert "Simulated MySQL outage" not in fail_health.get_data(as_text=True)
+    monkeypatch.undo()
+    assert db.session.execute(sa_text("SELECT 1")).scalar() == 1
+
+    # 2. Worker graceful shutdown, recovery & failed delivery preservation
+    reset_worker_shutdown_for_tests()
+    try:
+        with app.app_context():
+            ob = NotificationOutbox(
+                event_type="order_confirmed",
+                channel="sms",
+                idempotency_key="test10k-worker-outbox-1",
+                payload_json=json.dumps({"order_number": "ORD-TEST-10K", "message": "Test"}),
+                status="queued",
+                max_retries=2,
+            )
+            db.session.add(ob)
+            db.session.commit()
+            ob_id = ob.id
+
+        with app.app_context():
+            processed = recover_pending_outbox(limit=5)
+            assert processed >= 1
+            row = db.session.get(NotificationOutbox, ob_id)
+            assert row is not None and row.status == "failed"
+
+        wh = get_worker_health()
+        assert wh["single_instance_only"] is True
+        assert wh["shutdown_requested"] is False
+
+        stopped = shutdown_notification_workers(timeout=2.0)
+        assert stopped["still_alive"] == 0
+        assert get_worker_health()["shutdown_requested"] is True
+        with app.app_context():
+            assert recover_pending_outbox(limit=5) == 0
+    finally:
+        reset_worker_shutdown_for_tests()
+
+    # 3. Razorpay live mode strictly blocked without ALLOW_RAZORPAY_LIVE_MODE=true
+    with app.app_context():
+        app.config["RAZORPAY_KEY_ID"] = "rzp_live_blocked_test_key"
+        app.config["RAZORPAY_KEY_SECRET"] = "blocked_secret"
+        app.config["PAYMENT_MODE"] = "live"
+        app.config["ALLOW_RAZORPAY_LIVE_MODE"] = False
+        with pytest.raises(OrderError, match="Live Mode is locked"):
+            _razorpay_api_call("POST", "/orders", {"amount": 100})
+
+    # 4. Non-destructive backup & restore verification against actual Phase 10K backup
+    backup_path = Path(__file__).resolve().parent.parent / "backups" / "velora_db_backup_20261219_171649.json"
+    assert backup_path.exists()
+    counts = verify_backup_restore_non_destructive(backup_path)
+    assert counts["products"] == 968
+    assert counts["categories"] == 25
+
+    # 5. GST readiness flags unverified tax rows honestly
+    with app.app_context():
+        gst_rep = get_gst_readiness_report()
+        assert "unverified_tax_products_count" in gst_rep
+        assert "seller_gstin_configured" in gst_rep
+
+
+
 
 
 

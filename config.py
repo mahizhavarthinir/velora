@@ -29,15 +29,28 @@ class Config:
     SECRET_KEY = os.getenv("SECRET_KEY", "velora-dev-secret-change-in-production")
     SQLALCHEMY_DATABASE_URI = build_mysql_uri()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ENGINE_OPTIONS = {
-        "pool_pre_ping": True,
-        "pool_recycle": 280,
-    }
+    SQLALCHEMY_ENGINE_OPTIONS = (
+        {
+            "pool_pre_ping": True,
+            "pool_recycle": 280,
+            "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
+            "connect_args": {
+                "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "10")),
+                "read_timeout": int(os.getenv("DB_READ_TIMEOUT", "30")),
+                "write_timeout": int(os.getenv("DB_WRITE_TIMEOUT", "30")),
+            },
+        }
+        if SQLALCHEMY_DATABASE_URI.startswith("mysql")
+        else {"pool_pre_ping": True}
+    )
 
-    # Session & Cookie Security
+    # Session, Proxy & Cookie Security
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_SECURE = os.getenv("FLASK_ENV") == "production"
+    REMEMBER_COOKIE_SECURE = os.getenv("FLASK_ENV") == "production"
+    TRUST_PROXY_COUNT = int(os.getenv("TRUST_PROXY_COUNT", "0"))
     PERMANENT_SESSION_LIFETIME = timedelta(days=7)
 
     # Uploads
@@ -93,7 +106,9 @@ class Config:
     RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
     RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
     RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
+    ALLOW_RAZORPAY_LIVE_MODE = os.getenv("ALLOW_RAZORPAY_LIVE_MODE", "false").strip().lower() == "true"
     ALLOW_DEMO_CHECKOUT = os.getenv("FLASK_ENV", "development").strip().lower() != "production"
+    STRICT_GST_REQUIRED = os.getenv("STRICT_GST_REQUIRED", "false").strip().lower() == "true"
 
 
 class DevelopmentConfig(Config):
@@ -102,11 +117,18 @@ class DevelopmentConfig(Config):
 
 class ProductionConfig(Config):
     DEBUG = False
+    TESTING = False
     SESSION_COOKIE_SECURE = True
+    REMEMBER_COOKIE_SECURE = True
+    PREFERRED_URL_SCHEME = "https"
+    SEND_FILE_MAX_AGE_DEFAULT = 3600
+    TRUST_PROXY_COUNT = int(os.getenv("TRUST_PROXY_COUNT", "1"))
     ALLOW_DEMO_CHECKOUT = False
+    ALLOW_RAZORPAY_LIVE_MODE = os.getenv("ALLOW_RAZORPAY_LIVE_MODE", "false").strip().lower() == "true"
 
 
 class TestingConfig(Config):
+    DEBUG = False
     TESTING = True
     WTF_CSRF_ENABLED = False
     SQLALCHEMY_ENGINE_OPTIONS = {}

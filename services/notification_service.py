@@ -569,15 +569,88 @@ def process_outbox_entry(outbox_id: int) -> NotificationOutbox | None:
     return entry
 
 
+_WORKER_LOCK = threading.Lock()
+_ACTIVE_WORKERS: list[threading.Thread] = []
+_SHUTDOWN_EVENT = threading.Event()
+_WORKER_STATS = {
+    "dispatched": 0,
+    "succeeded": 0,
+    "failed": 0,
+    "last_error": "",
+    "last_run_at": None,
+}
+
+
+def shutdown_notification_workers(timeout: float = 5.0) -> dict:
+    """Signal notification workers to stop queuing new jobs and wait gracefully for active threads."""
+    _SHUTDOWN_EVENT.set()
+    with _WORKER_LOCK:
+        workers = [t for t in _ACTIVE_WORKERS if t.is_alive()]
+    for t in workers:
+        t.join(timeout=timeout)
+    still_alive = sum(1 for t in workers if t.is_alive())
+    return {"joined": len(workers) - still_alive, "still_alive": still_alive}
+
+
+def reset_worker_shutdown_for_tests() -> None:
+    """Reset shutdown event explicitly during controlled worker lifecycle tests."""
+    _SHUTDOWN_EVENT.clear()
+
+
+def recover_pending_outbox(limit: int = 25) -> int:
+    """Re-process previously queued NotificationOutbox entries safely after worker interruption."""
+    if _SHUTDOWN_EVENT.is_set():
+        return 0
+    rows = (
+        NotificationOutbox.query.filter_by(status="queued")
+        .order_by(NotificationOutbox.id.asc())
+        .limit(max(1, min(100, int(limit or 25))))
+        .all()
+    )
+    processed = 0
+    for r in rows:
+        process_outbox_entry(r.id)
+        processed += 1
+    return processed
+
+
+def get_worker_health() -> dict:
+    """Return safe worker & outbox backlog diagnostics without exposing PII."""
+    with _WORKER_LOCK:
+        _ACTIVE_WORKERS[:] = [t for t in _ACTIVE_WORKERS if t.is_alive()]
+        active_cnt = len(_ACTIVE_WORKERS)
+        stats_copy = dict(_WORKER_STATS)
+    queued_cnt = NotificationOutbox.query.filter_by(status="queued").count()
+    failed_cnt = NotificationOutbox.query.filter_by(status="failed").count()
+    return {
+        "active_threads": active_cnt,
+        "shutdown_requested": _SHUTDOWN_EVENT.is_set(),
+        "queued_outbox_count": queued_cnt,
+        "failed_outbox_count": failed_cnt,
+        "dispatched_total": stats_copy["dispatched"],
+        "succeeded_total": stats_copy["succeeded"],
+        "failed_total": stats_copy["failed"],
+        "last_error": stats_copy["last_error"],
+        "last_run_at": stats_copy["last_run_at"],
+        "single_instance_only": True,
+        "scaling_limitation": "In-process Waitress daemon threads share a single process; use an external queue (e.g., Celery/RQ) for multi-instance deployments.",
+    }
+
+
 def _spawn_outbox_worker(app_obj, outbox_ids: list[int]) -> None:
-    if not outbox_ids:
+    if not outbox_ids or _SHUTDOWN_EVENT.is_set():
         return
-    # Avoid background SQLite connection races in pytest; use background thread cleanly in Waitress/MySQL
+    # Avoid background SQLite connection races in pytest; use tracked daemon thread cleanly in Waitress/MySQL
     if bool(app_obj.config.get("TESTING", False)) or "sqlite" in str(app_obj.config.get("SQLALCHEMY_DATABASE_URI", "")):
         for oid in outbox_ids:
             try:
+                _WORKER_STATS["dispatched"] += 1
                 process_outbox_entry(oid)
+                _WORKER_STATS["succeeded"] += 1
+                _WORKER_STATS["last_run_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
+                _WORKER_STATS["failed"] += 1
+                _WORKER_STATS["last_error"] = type(exc).__name__
                 app_obj.logger.warning("Notification processing error id=%s: %s", oid, type(exc).__name__)
         return
 
@@ -585,13 +658,26 @@ def _spawn_outbox_worker(app_obj, outbox_ids: list[int]) -> None:
         with app_obj.app_context():
             try:
                 for oid in outbox_ids:
+                    if _SHUTDOWN_EVENT.is_set():
+                        break
+                    with _WORKER_LOCK:
+                        _WORKER_STATS["dispatched"] += 1
                     process_outbox_entry(oid)
+                    with _WORKER_LOCK:
+                        _WORKER_STATS["succeeded"] += 1
+                        _WORKER_STATS["last_run_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
+                with _WORKER_LOCK:
+                    _WORKER_STATS["failed"] += 1
+                    _WORKER_STATS["last_error"] = type(exc).__name__
                 app_obj.logger.warning("Async notification outbox worker error: %s", type(exc).__name__)
             finally:
                 db.session.remove()
 
-    t = threading.Thread(target=_run, daemon=True)
+    t = threading.Thread(target=_run, daemon=True, name=f"velora-outbox-{outbox_ids[0]}")
+    with _WORKER_LOCK:
+        _ACTIVE_WORKERS[:] = [w for w in _ACTIVE_WORKERS if w.is_alive()]
+        _ACTIVE_WORKERS.append(t)
     t.start()
 
 

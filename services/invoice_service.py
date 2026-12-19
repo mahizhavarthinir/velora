@@ -92,7 +92,10 @@ def generate_order_invoice_pdf(order: Order) -> bytes:
         name = _pdf_safe(item.product_name[:30])
         hsn = _pdf_safe((item.hsn_code or "-")[:10])
         taxable_val = _fmt_rs(item.taxable_value if item.taxable_value else (float(item.price) * item.quantity))
-        gst_pct = f"{float(item.gst_rate or 0):.1f}%"
+        if not item.hsn_code and float(item.gst_rate or 0) == 0:
+            gst_pct = "Unconf."
+        else:
+            gst_pct = f"{float(item.gst_rate or 0):.1f}%"
         tax_amt = _fmt_rs(item.tax_amount or 0)
         line_total = _fmt_rs(float(item.price) * item.quantity)
         pdf.cell(62, 7.5, name, border=1)

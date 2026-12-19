@@ -230,3 +230,31 @@ def calculate_order_taxes(
         "unverified_tax_items": unverified_count,
         "item_taxes": item_taxes,
     }
+
+
+def get_gst_readiness_report() -> dict:
+    """Inspect real catalog GST configuration completeness without inventing tax classifications."""
+    from models.product import Product
+
+    cfg = get_store_tax_settings()
+    total_products = Product.query.count()
+    configured_rate = Product.query.filter(Product.gst_rate.isnot(None)).count()
+    configured_hsn = Product.query.filter(
+        Product.hsn_code.isnot(None), Product.hsn_code != ""
+    ).count()
+    unverified_products = max(0, total_products - configured_rate) if float(cfg.default_gst_rate or 0) <= 0 else 0
+    return {
+        "seller_state": cfg.seller_state or "Karnataka",
+        "seller_gstin_configured": bool((cfg.seller_gstin or "").strip()),
+        "default_gst_rate": float(cfg.default_gst_rate or 0),
+        "total_products": total_products,
+        "products_with_explicit_gst_rate": configured_rate,
+        "products_with_hsn_code": configured_hsn,
+        "unverified_tax_products_count": unverified_products,
+        "unverified_gst_present": unverified_products > 0 or not bool((cfg.seller_gstin or "").strip()),
+        "compliance_note": (
+            "Products without explicit GST/HSN configuration default to 0.00% unverified (NOT certified tax-exempt)."
+            if unverified_products > 0
+            else "All catalog products have configured GST classifications."
+        ),
+    }

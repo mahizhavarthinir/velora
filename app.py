@@ -1,8 +1,13 @@
+import atexit
+from datetime import datetime, timezone
 import logging
 from logging.handlers import RotatingFileHandler
 import os
-from flask import Flask, jsonify, render_template, request, session
+import re
+import uuid
+from flask import Flask, g, has_request_context, jsonify, render_template, request, session
 from sqlalchemy import text
+from werkzeug.middleware.proxy_fix import ProxyFix
 from config import config_by_name
 from database import bcrypt, db, init_db_and_seed
 from services.auth_service import get_current_user
@@ -29,10 +34,45 @@ def create_app(config_name: str | None = None) -> Flask:
 
     if env_name == "production":
         sk = str(app.config.get("SECRET_KEY") or "").strip()
-        if not sk or sk == "velora-dev-secret-change-in-production" or len(sk) < 24:
+        if (
+            not sk
+            or len(sk) < 24
+            or sk.lower() in ("velora-dev-secret-change-in-production", "changeme", "dev-secret", "secret")
+        ):
             raise RuntimeError(
                 "Production startup blocked: configure a strong SECRET_KEY (>= 24 chars) in .env."
             )
+        if bool(app.config.get("DEBUG", False)) or bool(app.config.get("TESTING", False)):
+            raise RuntimeError("Production startup blocked: DEBUG and TESTING must be disabled.")
+        if bool(app.config.get("ALLOW_DEMO_CHECKOUT", False)):
+            raise RuntimeError("Production startup blocked: ALLOW_DEMO_CHECKOUT must be False.")
+        if not bool(app.config.get("SESSION_COOKIE_SECURE", False)):
+            raise RuntimeError("Production startup blocked: SESSION_COOKIE_SECURE must be True.")
+        if (
+            str(app.config.get("PAYMENT_MODE") or "").lower() == "live"
+            and not bool(app.config.get("ALLOW_RAZORPAY_LIVE_MODE", False))
+        ):
+            raise RuntimeError(
+                "Production startup blocked: PAYMENT_MODE=live requires explicit ALLOW_RAZORPAY_LIVE_MODE=true."
+            )
+        admin_pw = (os.getenv("ADMIN_PASSWORD") or "").strip()
+        if admin_pw in ("admin123", "Admin@123", "password", "123456"):
+            raise RuntimeError("Production startup blocked: weak placeholder ADMIN_PASSWORD detected.")
+
+    proxy_count = int(app.config.get("TRUST_PROXY_COUNT", 0) or 0)
+    if proxy_count > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=proxy_count,
+            x_proto=proxy_count,
+            x_host=proxy_count,
+            x_port=proxy_count,
+        )
+
+    class _RequestIdFilter(logging.Filter):
+        def filter(self, record):
+            record.request_id = getattr(g, "request_id", "-") if has_request_context() else "-"
+            return True
 
     os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
     log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
@@ -45,9 +85,18 @@ def create_app(config_name: str | None = None) -> Flask:
             encoding="utf-8",
         )
         fh.setLevel(logging.INFO)
-        fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        fh.addFilter(_RequestIdFilter())
+        fh.setFormatter(
+            logging.Formatter(
+                "%(asctime)s [%(levelname)s] [req=%(request_id)s] %(name)s: %(message)s"
+            )
+        )
         app.logger.addHandler(fh)
         app.logger.setLevel(logging.INFO)
+
+    from services.notification_service import shutdown_notification_workers
+
+    atexit.register(shutdown_notification_workers)
 
     db.init_app(app)
     bcrypt.init_app(app)
@@ -75,6 +124,10 @@ def create_app(config_name: str | None = None) -> Flask:
 
     @app.before_request
     def enforce_csrf_protection():
+        raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+        clean_req_id = re.sub(r"[^a-zA-Z0-9\-_.]", "", raw_req_id)[:48]
+        g.request_id = clean_req_id or uuid.uuid4().hex[:16]
+
         ok, err_msg = validate_csrf_request()
         if not ok:
             if request.path.startswith("/api/"):
@@ -88,27 +141,22 @@ def create_app(config_name: str | None = None) -> Flask:
 
     @app.after_request
     def add_security_headers(response):
+        response.headers.setdefault("X-Request-ID", getattr(g, "request_id", "-"))
         return apply_security_headers(response)
 
     @app.route("/api/health", methods=["GET"])
     def api_health():
         try:
             db.session.execute(text("SELECT 1"))
-            db_ok = True
         except Exception as exc:
             app.logger.error("Health check DB error: %s", type(exc).__name__)
             return jsonify({"status": "unhealthy", "database": "unreachable"}), 503
 
-        from services.razorpay_service import get_razorpay_config
-
-        rzp = get_razorpay_config()
         return jsonify(
             {
                 "status": "healthy",
-                "database": "connected" if db_ok else "error",
-                "dialect": db.engine.dialect.name,
-                "payment_mode": rzp["mode"],
-                "razorpay_key_type": rzp["key_type"],
+                "database": "connected",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         ), 200
 
