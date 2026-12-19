@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}{{ brand.name }} Official Showcase — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px;">
+      <div>
+        {% if brand.logo_url %}
+        <img src="{{ brand.logo_url }}" alt="{{ brand.name }}" style="max-height:48px; margin-bottom:10px;">
+        {% endif %}
+        <span class="section__eyebrow">Brand Showcase</span>
+        <h1 class="page-hero__title">{{ brand.name }}</h1>
+        {% if brand.description %}
+        <p class="page-hero__subtitle">{{ brand.description }}</p>
+        {% endif %}
+        {% if brand.manufacturer %}
+        <div style="font-size:0.84rem; color:var(--muted); margin-top:6px;">Manufacturer: <strong>{{ brand.manufacturer }}</strong></div>
+        {% endif %}
+      </div>
+      {% if brand.banner_url %}
+      <img src="{{ brand.banner_url }}" alt="{{ brand.name }} Banner" style="max-width:340px; max-height:150px; object-fit:cover; border-radius:var(--radius-md); border:1px solid var(--border);">
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <form method="GET" action="{{ url_for('beauty.brand_showcase_page', slug=brand.slug) }}" class="card-panel" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:24px;">
+      <input type="search" name="search" class="input" value="{{ request.args.get('search', '') }}" placeholder="Search {{ brand.name }}...">
+      <select name="category" class="select">
+        <option value="all">All Categories</option>
+        {% for cat in brand_categories %}
+        <option value="{{ cat }}" {% if request.args.get('category') == cat %}selected{% endif %}>{{ cat }}</option>
+        {% endfor %}
+      </select>
+      <input type="number" name="min_price" class="input" value="{{ request.args.get('min_price', '') }}" min="0" placeholder="Min Price">
+      <input type="number" name="max_price" class="input" value="{{ request.args.get('max_price', '') }}" min="0" placeholder="Max Price">
+      <select name="min_discount" class="select">
+        <option value="">Any Discount</option>
+        <option value="10" {% if request.args.get('min_discount') == '10' %}selected{% endif %}>10% or more off</option>
+        <option value="25" {% if request.args.get('min_discount') == '25' %}selected{% endif %}>25% or more off</option>
+        <option value="40" {% if request.args.get('min_discount') == '40' %}selected{% endif %}>40% or more off</option>
+      </select>
+      <select name="sort" class="select">
+        <option value="newest" {% if request.args.get('sort', 'newest') == 'newest' %}selected{% endif %}>Newest</option>
+        <option value="price_asc" {% if request.args.get('sort') == 'price_asc' %}selected{% endif %}>Price: Low to High</option>
+        <option value="price_desc" {% if request.args.get('sort') == 'price_desc' %}selected{% endif %}>Price: High to Low</option>
+        <option value="popular" {% if request.args.get('sort') == 'popular' %}selected{% endif %}>Most Popular</option>
+        <option value="rating" {% if request.args.get('sort') == 'rating' %}selected{% endif %}>Customer Rating</option>
+      </select>
+      <div style="display:flex; gap:8px;">
+        <button type="submit" class="btn btn--primary btn--sm">Apply</button>
+        <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug) }}" class="btn btn--outline btn--sm">Reset</a>
+      </div>
+    </form>
+
+    <div style="margin-bottom:14px; font-size:0.88rem; color:var(--muted);">
+      Showing <strong>{{ products|length }}</strong> of <strong>{{ pagination.total }}</strong> products for {{ brand.name }}
+    </div>
+
+    {% if products %}
+    <div class="product-grid">
+      {% for product in products %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state" style="margin-block:36px;">
+      <h2 class="empty-state__title">No matching products found</h2>
+      <p class="empty-state__text">Try broadening your price, category, or search filters.</p>
+      <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug) }}" class="btn btn--primary">Clear Filters</a>
+    </div>
+    {% endif %}
+
+    {% if pagination.pages > 1 %}
+    <div class="pagination" style="margin-top:28px;">
+      {% if pagination.has_prev %}
+      <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug, page=pagination.prev_num, category=request.args.get('category'), search=request.args.get('search'), sort=request.args.get('sort'), min_price=request.args.get('min_price'), max_price=request.args.get('max_price'), min_discount=request.args.get('min_discount')) }}" class="page-btn">Previous</a>
+      {% endif %}
+      {% for p in range(1, pagination.pages + 1) %}
+      <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug, page=p, category=request.args.get('category'), search=request.args.get('search'), sort=request.args.get('sort'), min_price=request.args.get('min_price'), max_price=request.args.get('max_price'), min_discount=request.args.get('min_discount')) }}" class="page-btn {% if p == pagination.page %}is-active{% endif %}">{{ p }}</a>
+      {% endfor %}
+      {% if pagination.has_next %}
+      <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug, page=pagination.next_num, category=request.args.get('category'), search=request.args.get('search'), sort=request.args.get('sort'), min_price=request.args.get('min_price'), max_price=request.args.get('max_price'), min_discount=request.args.get('min_discount')) }}" class="page-btn">Next</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

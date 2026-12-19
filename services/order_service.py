@@ -6,7 +6,7 @@ from database import db
 from models.cart import CartItem
 from models.extras import Coupon, GiftCard, Notification
 from models.order import Order, OrderItem, ORDER_STATUSES, PaymentTransaction
-from models.product import Product
+from models.product import Product, ProductVariant
 from models.user import User
 from services.otp_service import notify_order_sms_event
 from services.quick_commerce_service import (
@@ -90,8 +90,28 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
                 400,
             )
         unit_price = Decimal(f"{product.effective_price:.2f}")
+        v_obj = db.session.get(ProductVariant, cart_row.variant_id) if cart_row.variant_id else None
+        if v_obj and v_obj.product_id == product.id:
+            if delivery_mode != "quick" and v_obj.stock < cart_row.quantity:
+                raise OrderError(
+                    f"Insufficient variant stock for '{product.name}' ({v_obj.variant_name}). Only {v_obj.stock} left.",
+                    400,
+                )
+            unit_price = max(
+                Decimal("0.00"),
+                unit_price + Decimal(f"{float(v_obj.price_delta or 0):.2f}"),
+            )
         subtotal += unit_price * cart_row.quantity
-        line_specs.append((product, cart_row.quantity, unit_price, cart_row.selected_variant))
+        line_specs.append(
+            (
+                product,
+                cart_row.quantity,
+                unit_price,
+                cart_row.selected_variant,
+                v_obj.id if v_obj else None,
+                v_obj.sku if v_obj else None,
+            )
+        )
 
     threshold = Decimal(str(current_app.config.get("FREE_SHIPPING_THRESHOLD", 999.00)))
     std_fee = Decimal(str(current_app.config.get("STANDARD_SHIPPING_FEE", 79.00)))
@@ -206,6 +226,15 @@ def _deduct_inventory_and_rewards(order: Order) -> None:
                         400,
                     )
                 product.stock -= item.quantity
+            if item.variant_id:
+                v_obj = db.session.get(ProductVariant, item.variant_id)
+                if v_obj:
+                    if v_obj.stock < item.quantity:
+                        raise OrderError(
+                            f"Insufficient variant stock for '{item.product_name}' ({item.selected_variant}).",
+                            400,
+                        )
+                    v_obj.stock -= item.quantity
 
     if order.coupon_code:
         coupon = Coupon.query.filter_by(code=order.coupon_code).first()
@@ -329,13 +358,18 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
         db.session.add(order)
         db.session.flush()
 
-        for product, qty, unit_price, variant in snap["line_specs"]:
+        for entry in snap["line_specs"]:
+            product, qty, unit_price, variant = entry[0], entry[1], entry[2], entry[3]
+            vid = entry[4] if len(entry) > 4 else None
+            v_sku = entry[5] if len(entry) > 5 else None
             db.session.add(
                 OrderItem(
                     order_id=order.id,
                     product_id=product.id,
                     product_name=product.name,
                     product_image=product.image,
+                    variant_id=vid,
+                    variant_sku=v_sku,
                     selected_variant=variant or "Standard",
                     quantity=qty,
                     price=unit_price,
@@ -418,6 +452,10 @@ def update_order_status(
                         product = db.session.get(Product, item.product_id)
                         if product:
                             product.stock += item.quantity
+                        if item.variant_id:
+                            v_obj = db.session.get(ProductVariant, item.variant_id)
+                            if v_obj:
+                                v_obj.stock += item.quantity
             user = db.session.get(User, order.user_id)
             if user:
                 user.loyalty_points = max(
@@ -445,6 +483,15 @@ def update_order_status(
                                 400,
                             )
                         product.stock -= item.quantity
+            if item.variant_id:
+                v_obj = db.session.get(ProductVariant, item.variant_id)
+                if v_obj:
+                    if v_obj.stock < item.quantity:
+                        raise OrderError(
+                            f"Insufficient variant stock for '{item.product_name}' ({item.selected_variant}).",
+                            400,
+                        )
+                    v_obj.stock -= item.quantity
 
     order.status = new_status
     if new_status == "Delivered":

@@ -436,22 +436,48 @@ def api_admin_reviews():
 @admin_bp.route("/api/admin/reviews/<int:review_id>/toggle", methods=["PUT"])
 @admin_required
 def api_admin_toggle_review(review_id: int):
+    from routes.products import recompute_product_rating
+
     review = db.session.get(Review, review_id)
     if not review:
         return jsonify({"error": "Review not found."}), 404
     review.is_approved = not review.is_approved
+    db.session.flush()
+    if review.product:
+        recompute_product_rating(review.product)
     db.session.commit()
+    record_audit_log(
+        action="review_moderated",
+        target_type="review",
+        target_id=review.id,
+        details=f"is_approved={review.is_approved} product_id={review.product_id}",
+        actor_user=get_current_user(),
+    )
     return jsonify({"review": review.to_dict()}), 200
 
 
 @admin_bp.route("/api/admin/reviews/<int:review_id>", methods=["DELETE"])
 @admin_required
 def api_admin_delete_review(review_id: int):
+    from routes.products import recompute_product_rating
+
     review = db.session.get(Review, review_id)
     if not review:
         return jsonify({"error": "Review not found."}), 404
+    prod = review.product
+    pid = review.product_id
     db.session.delete(review)
+    db.session.flush()
+    if prod:
+        recompute_product_rating(prod)
     db.session.commit()
+    record_audit_log(
+        action="review_deleted",
+        target_type="review",
+        target_id=review_id,
+        details=f"product_id={pid}",
+        actor_user=get_current_user(),
+    )
     return jsonify({"message": "Review deleted."}), 200
 
 

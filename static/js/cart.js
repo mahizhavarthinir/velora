@@ -1,5 +1,5 @@
 (function () {
-  async function addToCart(productId, quantity = 1, buttonEl = null, variant = null, redirectUrl = null) {
+  async function addToCart(productId, quantity = 1, buttonEl = null, variant = null, redirectUrl = null, variantId = null) {
     const originalText = buttonEl ? buttonEl.textContent : "";
     if (buttonEl) {
       buttonEl.disabled = true;
@@ -13,6 +13,7 @@
           product_id: Number(productId),
           quantity: Number(quantity),
           variant: variant || undefined,
+          variant_id: variantId != null ? Number(variantId) : undefined,
         }),
       });
       const data = await res.json();

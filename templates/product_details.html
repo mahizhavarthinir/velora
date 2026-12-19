@@ -43,9 +43,9 @@
 
         <h1 class="product-detail__title">{{ product.name }}</h1>
         <div style="font-size:0.84rem; color:var(--muted); margin-top:-6px;">
-          Brand: <strong>{{ product.brand or 'VELORA' }}</strong> &middot;
+          Brand: {% if product.brand_obj and product.brand_obj.is_active %}<a href="{{ url_for('beauty.brand_showcase_page', slug=product.brand_obj.slug) }}" style="color:var(--coral); font-weight:700;">{{ product.brand or product.brand_obj.name }}</a>{% else %}<strong>{{ product.brand or 'VELORA' }}</strong>{% endif %} &middot;
           Manufacturer: <strong>{{ product.manufacturer or product.brand or 'VELORA Commerce' }}</strong> &middot;
-          SKU: <strong>{{ product.sku or ('VLR-%05d'|format(product.id)) }}</strong>
+          SKU: <strong id="detailSkuLabel">{{ product.sku or ('VLR-%05d'|format(product.id)) }}</strong>
           {% if product.gtin_barcode %}&middot; GTIN: <strong>{{ product.gtin_barcode }}</strong>{% endif %}
           {% if product.country_of_origin %}&middot; Origin: <strong>{{ product.country_of_origin }}</strong>{% endif %}
           {% if product.verification_status == 'verified' %}
@@ -65,7 +65,7 @@
         </div>
 
         <div class="product-detail__price-row">
-          <span class="product-detail__price js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</span>
+          <span class="product-detail__price js-price" id="detailMainPrice" data-inr="{{ '%.2f'|format(product.effective_price) }}" data-base-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</span>
           {% if product.mrp %}
           <span class="price-original js-price" data-inr="{{ '%.2f'|format(product.mrp|float) }}" style="font-size:1.1rem;" title="MRP">{{ format_price(product.mrp) }}</span>
           {% elif product.active_flash_sale %}
@@ -80,6 +80,17 @@
 
         <p class="product-detail__description">{{ product.description }}</p>
 
+        {% if product.skin_type or product.hair_type or product.ingredients or product.benefits or product.how_to_use %}
+        <div style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:14px; display:grid; gap:8px; font-size:0.86rem;">
+          <div style="font-size:0.78rem; font-weight:800; text-transform:uppercase; color:var(--coral);">Product Profile &amp; Beauty Usage</div>
+          {% if product.skin_type %}<div><strong>Skin Type Suitability:</strong> {{ product.skin_type }}</div>{% endif %}
+          {% if product.hair_type %}<div><strong>Hair Type Suitability:</strong> {{ product.hair_type }}</div>{% endif %}
+          {% if product.benefits %}<div><strong>Benefits:</strong> {{ product.benefits }}</div>{% endif %}
+          {% if product.ingredients %}<div><strong>Ingredients:</strong> {{ product.ingredients }}</div>{% endif %}
+          {% if product.how_to_use %}<div><strong>How to Use:</strong> {{ product.how_to_use }}</div>{% endif %}
+        </div>
+        {% endif %}
+
         {% set specs = product.get_specifications() %}
         {% if specs %}
         <div style="background:var(--surface-subtle); border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:14px;">
@@ -92,6 +103,29 @@
         </div>
         {% endif %}
 
+        {% set struct_variants = product.variant_records or [] %}
+        {% if struct_variants|length > 1 %}
+        <div class="variant-group" data-requires-variant="true" id="structuredVariantGroup">
+          <div class="form-label">Select Shade / Size / Variant: <span id="selectedVariantLabel" style="color:var(--coral);">Choose an option</span></div>
+          <div class="variant-chips" id="structuredVariantChips">
+            {% for vr in struct_variants %}
+            <button
+              type="button"
+              class="variant-chip js-struct-variant"
+              data-variant-id="{{ vr.id }}"
+              data-variant-name="{{ vr.variant_name }}"
+              data-variant-sku="{{ vr.sku or (product.sku or ('VLR-%05d'|format(product.id))) }}"
+              data-variant-stock="{{ vr.stock }}"
+              data-price-delta="{{ '%.2f'|format((vr.price_delta or 0)|float) }}"
+              data-variant-img="{{ vr.image_url or '' }}"
+              {% if vr.stock <= 0 %}style="opacity:0.55;"{% endif %}
+            >
+              {{ vr.shade or vr.color or vr.variant_name }}{% if vr.volume or vr.size %} ({{ vr.volume or vr.size }}){% endif %}{% if vr.stock <= 0 %} — Sold Out{% endif %}
+            </button>
+            {% endfor %}
+          </div>
+        </div>
+        {% else %}
         <!-- Product Variants -->
         <div class="variant-group">
           <div class="form-label">Color: <span id="selectedColorLabel">{{ variants.colors[0] }}</span></div>
@@ -110,13 +144,14 @@
             {% endfor %}
           </div>
         </div>
+        {% endif %}
 
         {% if product.stock > 5 %}
-        <div class="stock-status stock-status--in">In Stock &middot; {{ product.stock }} units ready to ship</div>
+        <div class="stock-status stock-status--in" id="detailStockStatus">In Stock &middot; {{ product.stock }} units ready to ship</div>
         {% elif product.stock > 0 %}
-        <div class="stock-status stock-status--low">Low Stock &middot; Only {{ product.stock }} left</div>
+        <div class="stock-status stock-status--low" id="detailStockStatus">Low Stock &middot; Only {{ product.stock }} left</div>
         {% else %}
-        <div class="stock-status stock-status--out">Currently Out of Stock</div>
+        <div class="stock-status stock-status--out" id="detailStockStatus">Currently Out of Stock</div>
         {% endif %}
 
         <div class="detail-purchase-row">
@@ -177,10 +212,10 @@
 {% if frequently_bought %}
 <section class="section section--tight">
   <div class="container">
-    <div class="card-panel">
+    <div class="card-panel" id="fbtCard" data-anchor-id="{{ product.id }}">
       <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px;">
         <div>
-          <span class="section__eyebrow">Complete The Experience</span>
+          <span class="section__eyebrow">{{ 'Curated Pairing' if fbt_configured else 'Suggested Companion Items' }}</span>
           <h2 style="font-size:1.35rem; font-weight:800;">Frequently Bought Together</h2>
         </div>
         {% set bundle_total = product.effective_price + (frequently_bought | sum(attribute='effective_price')) %}
@@ -190,26 +225,28 @@
           class="btn btn--primary"
           data-bundle-ids="{{ ([product.id] + (frequently_bought | map(attribute='id') | list)) | join(',') }}"
         >
-          Add All {{ 1 + frequently_bought|length }} to Cart &middot; <span class="js-price" data-inr="{{ '%.2f'|format(bundle_total) }}">{{ format_price(bundle_total) }}</span>
+          Add Selected (<span id="fbtSelectedCount">{{ 1 + frequently_bought|length }}</span>) to Cart &middot; <span id="fbtBundlePrice" class="js-price" data-inr="{{ '%.2f'|format(bundle_total) }}">{{ format_price(bundle_total) }}</span>
         </button>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin-top:20px;">
-        <div style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px;">
+        <label style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px; cursor:pointer;">
+          <input type="checkbox" class="js-fbt-checkbox" value="{{ product.id }}" checked>
           <img src="{{ product.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
           <div>
             <div style="font-weight:700; font-size:0.9rem;">{{ product.name }}</div>
             <div style="font-size:0.82rem; color:var(--coral); font-weight:700;" class="js-price" data-inr="{{ '%.2f'|format(product.effective_price) }}">{{ format_price(product.effective_price) }}</div>
           </div>
-        </div>
+        </label>
         {% for fbt in frequently_bought %}
         <span style="font-weight:800; color:var(--muted);">+</span>
-        <a href="{{ url_for('products.product_details_page', product_id=fbt.id) }}" style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px;">
+        <div style="display:flex; align-items:center; gap:12px; background:var(--surface-subtle); padding:10px 14px; border-radius:10px;">
+          <input type="checkbox" class="js-fbt-checkbox" value="{{ fbt.id }}" checked aria-label="Include {{ fbt.name }}">
           <img src="{{ fbt.image }}" alt="" style="width:52px; height:52px; border-radius:8px; object-fit:cover;">
           <div>
-            <div style="font-weight:700; font-size:0.9rem;">{{ fbt.name }}</div>
+            <a href="{{ url_for('products.product_details_page', product_id=fbt.id) }}" style="font-weight:700; font-size:0.9rem; display:block;">{{ fbt.name }}</a>
             <div style="font-size:0.82rem; color:var(--coral); font-weight:700;" class="js-price" data-inr="{{ '%.2f'|format(fbt.effective_price) }}">{{ format_price(fbt.effective_price) }}</div>
           </div>
-        </a>
+        </div>
         {% endfor %}
       </div>
     </div>
@@ -223,17 +260,41 @@
     <div class="about-grid" style="align-items:start;">
       <div class="card-panel">
         <span class="section__eyebrow">Verified Feedback</span>
-        <h2 style="font-size:1.35rem; font-weight:800; margin-bottom:16px;">Customer Reviews</h2>
+        <h2 style="font-size:1.35rem; font-weight:800; margin-bottom:12px;">Customer Reviews</h2>
+        {% set total_rev = reviews|length %}
+        {% if rating_distribution and total_rev > 0 %}
+        <div style="background:var(--surface-subtle); padding:12px 14px; border-radius:var(--radius-sm); margin-bottom:16px; display:grid; gap:6px;">
+          {% for stars in ['5', '4', '3', '2', '1'] %}
+          {% set cnt = rating_distribution.get(stars, 0) %}
+          {% set pct = ((cnt * 100) / total_rev)|round|int if total_rev else 0 %}
+          <div style="display:flex; align-items:center; gap:8px; font-size:0.8rem;">
+            <span style="width:36px;">{{ stars }} &#9733;</span>
+            <div style="flex:1; height:7px; background:var(--border); border-radius:99px; overflow:hidden;">
+              <div style="width:{{ pct }}%; height:100%; background:var(--gold);"></div>
+            </div>
+            <span style="width:32px; text-align:right; color:var(--muted);">{{ cnt }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
         <div id="reviewsList" style="display:flex; flex-direction:column; gap:14px;">
           {% if reviews %}
             {% for r in reviews %}
             <div style="padding-bottom:14px; border-bottom:1px solid var(--border);">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <strong>{{ r.reviewer_name }}</strong>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <strong>{{ r.reviewer_name }}</strong>
+                  {% if r.is_verified_purchase %}
+                  <span class="pill pill--success" style="font-size:0.72rem;">Verified Purchase</span>
+                  {% endif %}
+                </div>
                 <span class="star-icon">{% for _ in range(r.rating) %}&#9733;{% endfor %}</span>
               </div>
               <div style="font-weight:700; font-size:0.94rem; margin-bottom:4px;">{{ r.title }}</div>
               <p style="margin:0; font-size:0.88rem; color:var(--muted);">{{ r.comment }}</p>
+              {% if r.image_url %}
+              <img src="{{ r.image_url }}" alt="Customer photo" style="margin-top:8px; max-width:120px; max-height:120px; border-radius:8px; object-fit:cover; border:1px solid var(--border);">
+              {% endif %}
             </div>
             {% endfor %}
           {% else %}

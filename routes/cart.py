@@ -34,9 +34,23 @@ def api_add_to_cart():
         return jsonify({"error": "Valid product_id and quantity are required."}), 400
 
     variant = (data.get("variant") or "").strip() or None
+    raw_vid = data.get("variant_id")
+    variant_id = None
+    if raw_vid not in (None, ""):
+        try:
+            variant_id = int(raw_vid)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid variant_id."}), 400
+
     user = get_current_user()
     try:
-        summary = add_to_cart(user.id if user else None, product_id, quantity, variant=variant)
+        summary = add_to_cart(
+            user.id if user else None,
+            product_id,
+            quantity,
+            variant=variant,
+            variant_id=variant_id,
+        )
     except CartError as err:
         return jsonify({"error": err.message}), err.status_code
 
@@ -46,15 +60,31 @@ def api_add_to_cart():
 @cart_bp.route("/api/cart/bundle", methods=["POST"])
 def api_add_bundle_to_cart():
     data = request.get_json(silent=True) or {}
+    raw_items = data.get("items")
     product_ids = data.get("product_ids") or []
-    if not isinstance(product_ids, list) or not product_ids:
-        return jsonify({"error": "Provide a list of product_ids."}), 400
+    entries = []
+    if isinstance(raw_items, list) and raw_items:
+        for entry in raw_items:
+            if not isinstance(entry, dict) or entry.get("product_id") is None:
+                return jsonify({"error": "Invalid bundle entry."}), 400
+            entries.append(
+                (
+                    int(entry["product_id"]),
+                    int(entry.get("quantity", 1) or 1),
+                    int(entry["variant_id"]) if entry.get("variant_id") not in (None, "") else None,
+                )
+            )
+    elif isinstance(product_ids, list) and product_ids:
+        for pid in product_ids:
+            entries.append((int(pid), 1, None))
+    else:
+        return jsonify({"error": "Provide product_ids or items for the bundle."}), 400
 
     user = get_current_user()
     summary = None
     try:
-        for pid in product_ids:
-            summary = add_to_cart(user.id if user else None, int(pid), 1)
+        for pid, qty, vid in entries:
+            summary = add_to_cart(user.id if user else None, pid, qty, variant_id=vid)
     except (CartError, TypeError, ValueError) as err:
         msg = err.message if isinstance(err, CartError) else "Invalid product bundle."
         code = err.status_code if isinstance(err, CartError) else 400

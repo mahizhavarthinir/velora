@@ -445,7 +445,46 @@
       });
     }
 
-    // Color & Size Variant Selection
+    // Variant Selection (Structured SKU/Stock variants vs simple color/size chips)
+    const structGroup = document.getElementById("structuredVariantGroup");
+    let selectedVariantId = null;
+    let selectedVariantName = "";
+    let activeMaxStock = maxStock;
+
+    if (structGroup) {
+      document.querySelectorAll("#structuredVariantChips .js-struct-variant").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          document.querySelectorAll("#structuredVariantChips .js-struct-variant").forEach((c) => c.classList.remove("is-selected"));
+          chip.classList.add("is-selected");
+          selectedVariantId = Number(chip.dataset.variantId);
+          selectedVariantName = chip.dataset.variantName || "";
+          const vStock = Number(chip.dataset.variantStock || 0);
+          activeMaxStock = Math.min(maxStock > 0 ? maxStock : vStock, vStock);
+          const lbl = document.getElementById("selectedVariantLabel");
+          if (lbl) lbl.textContent = selectedVariantName;
+          const skuLbl = document.getElementById("detailSkuLabel");
+          if (skuLbl && chip.dataset.variantSku) skuLbl.textContent = chip.dataset.variantSku;
+          const stockEl = document.getElementById("detailStockStatus");
+          if (stockEl) {
+            stockEl.className = vStock > 5 ? "stock-status stock-status--in" : vStock > 0 ? "stock-status stock-status--low" : "stock-status stock-status--out";
+            stockEl.textContent = vStock > 0 ? `In Stock · ${vStock} left for ${selectedVariantName}` : `Out of Stock (${selectedVariantName})`;
+          }
+          const priceEl = document.getElementById("detailMainPrice");
+          if (priceEl) {
+            const base = Number(priceEl.dataset.baseInr || 0);
+            const nextInr = Math.max(0, base + Number(chip.dataset.priceDelta || 0));
+            priceEl.dataset.inr = nextInr.toFixed(2);
+            if (window.VeloraCurrency) priceEl.textContent = window.VeloraCurrency.format(nextInr);
+          }
+          if (mainImg && chip.dataset.variantImg) mainImg.src = chip.dataset.variantImg;
+          addBtn.disabled = vStock <= 0;
+          if (buyNowBtn) buyNowBtn.disabled = vStock <= 0;
+          qtyInput.max = String(Math.max(1, vStock));
+          qtyInput.value = String(clampQty(qtyInput.value));
+        });
+      });
+    }
+
     let selectedColor = document.getElementById("selectedColorLabel")?.textContent || "Signature";
     let selectedSize = document.getElementById("selectedSizeLabel")?.textContent || "Standard";
 
@@ -468,12 +507,20 @@
     });
 
     function getVariantString() {
-      return `${selectedColor} / ${selectedSize}`;
+      return selectedVariantName || `${selectedColor} / ${selectedSize}`;
+    }
+
+    function ensureVariantSelected() {
+      if (structGroup && selectedVariantId === null) {
+        window.VeloraUI.toast("Please choose a shade, size, or colour option first.", "error");
+        return false;
+      }
+      return true;
     }
 
     function clampQty(val) {
-      if (maxStock <= 0) return 1;
-      return Math.max(1, Math.min(maxStock, Number(val) || 1));
+      if (activeMaxStock <= 0) return 1;
+      return Math.max(1, Math.min(activeMaxStock, Number(val) || 1));
     }
 
     minusBtn.addEventListener("click", () => {
@@ -487,17 +534,19 @@
     });
 
     addBtn.addEventListener("click", async () => {
-      if (maxStock <= 0) {
-        window.VeloraUI.toast("This product is currently out of stock.", "error");
+      if (!ensureVariantSelected()) return;
+      if (activeMaxStock <= 0) {
+        window.VeloraUI.toast("This product option is currently out of stock.", "error");
         return;
       }
-      await window.VeloraCart.addToCart(addBtn.dataset.productId, clampQty(qtyInput.value), addBtn, getVariantString());
+      await window.VeloraCart.addToCart(addBtn.dataset.productId, clampQty(qtyInput.value), addBtn, getVariantString(), null, selectedVariantId);
     });
 
     if (buyNowBtn) {
       buyNowBtn.addEventListener("click", async () => {
-        if (maxStock <= 0) {
-          window.VeloraUI.toast("This product is currently out of stock.", "error");
+        if (!ensureVariantSelected()) return;
+        if (activeMaxStock <= 0) {
+          window.VeloraUI.toast("This product option is currently out of stock.", "error");
           return;
         }
         await window.VeloraCart.addToCart(
@@ -505,7 +554,8 @@
           clampQty(qtyInput.value),
           buyNowBtn,
           getVariantString(),
-          "/checkout"
+          "/checkout",
+          selectedVariantId
         );
       });
     }
@@ -517,7 +567,7 @@
     if (pinBtn && pinInput && pinResult) {
       pinBtn.addEventListener("click", async () => {
         const pin = pinInput.value.trim();
-        const res = await fetch(`/api/delivery/check?pincode=${encodeURIComponent(pin)}${detailEl?.dataset?.productId ? `&product_id=${encodeURIComponent(detailEl.dataset.productId)}` : ""}`);
+        const res = await fetch(`/api/delivery/check?pincode=${encodeURIComponent(pin)}&product_id=${encodeURIComponent(addBtn.dataset.productId)}`);
         const data = await res.json();
         if (!res.ok || !data.serviceable) {
           pinResult.innerHTML = `<span style="color:var(--danger); font-weight:600;">&#10007; ${window.VeloraUI.escapeHtml(data.error || data.message || "Unavailable at this PIN.")}</span>`;
@@ -527,11 +577,44 @@
       });
     }
 
-    // Frequently Bought Together Bundle
+    // Frequently Bought Together Bundle (Interactive Checkboxes + Server Pricing)
     const bundleBtn = document.getElementById("addBundleBtn");
-    if (bundleBtn) {
+    const fbtCard = document.getElementById("fbtCard");
+    if (bundleBtn && fbtCard) {
+      const fbtChecks = fbtCard.querySelectorAll(".js-fbt-checkbox");
+      const getSelectedBundleIds = () =>
+        Array.from(fbtChecks)
+          .filter((cb) => cb.checked)
+          .map((cb) => Number(cb.value));
+
+      async function refreshBundleQuote() {
+        const ids = getSelectedBundleIds();
+        const countEl = document.getElementById("fbtSelectedCount");
+        const priceEl = document.getElementById("fbtBundlePrice");
+        if (countEl) countEl.textContent = String(ids.length);
+        bundleBtn.disabled = ids.length === 0;
+        if (!ids.length) {
+          if (priceEl && window.VeloraCurrency) priceEl.textContent = window.VeloraCurrency.format(0);
+          return;
+        }
+        const anchorId = Number(fbtCard.dataset.anchorId);
+        const res = await fetch(`/api/products/${anchorId}/bundle-quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ product_ids: ids }),
+        });
+        const data = await res.json();
+        if (res.ok && priceEl) {
+          priceEl.dataset.inr = Number(data.total || 0).toFixed(2);
+          if (window.VeloraCurrency) priceEl.textContent = window.VeloraCurrency.format(data.total || 0);
+        }
+      }
+
+      fbtChecks.forEach((cb) => cb.addEventListener("change", refreshBundleQuote));
+
       bundleBtn.addEventListener("click", async () => {
-        const ids = bundleBtn.dataset.bundleIds.split(",").map(Number);
+        const ids = getSelectedBundleIds();
+        if (!ids.length) return;
         const res = await fetch("/api/cart/bundle", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -543,7 +626,7 @@
           return;
         }
         window.VeloraUI.updateCartBadge(data.item_count, true);
-        window.VeloraUI.toast("Complete bundle added to your cart!", "success");
+        window.VeloraUI.toast("Selected bundle added to your cart!", "success");
       });
     }
 

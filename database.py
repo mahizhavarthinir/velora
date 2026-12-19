@@ -42,6 +42,11 @@ def _apply_incremental_migrations() -> None:
             ("verification_status", "VARCHAR(30) NOT NULL DEFAULT 'unverified'"),
             ("supplier_id", "INT NULL"),
             ("specifications", "TEXT NULL"),
+            ("ingredients", "TEXT NULL"),
+            ("benefits", "TEXT NULL"),
+            ("how_to_use", "TEXT NULL"),
+            ("skin_type", "VARCHAR(120) NULL"),
+            ("hair_type", "VARCHAR(120) NULL"),
             ("data_source", "VARCHAR(60) NULL"),
             ("is_rating_verified", bool_default_false),
             ("image_needs_review", bool_default_false),
@@ -53,11 +58,22 @@ def _apply_incremental_migrations() -> None:
             ("flash_sale_price", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
             ("flash_sale_ends_at", "DATETIME NULL"),
         ],
+        "brands": [
+            ("banner_url", "VARCHAR(500) NULL"),
+            ("is_active", bool_default_true),
+            ("sort_order", "INT NOT NULL DEFAULT 0"),
+        ],
+        "product_variants": [
+            ("shade", "VARCHAR(80) NULL"),
+            ("volume", "VARCHAR(60) NULL"),
+        ],
         "reviews": [
             ("is_verified_purchase", bool_default_false),
+            ("image_url", "VARCHAR(500) NULL"),
         ],
         "cart_items": [
             ("selected_variant", "VARCHAR(120) NULL"),
+            ("variant_id", "INT NULL"),
         ],
         "orders": [
             ("discount_amount", numeric_zero),
@@ -108,6 +124,8 @@ def _apply_incremental_migrations() -> None:
         ],
         "order_items": [
             ("selected_variant", "VARCHAR(120) NULL"),
+            ("variant_id", "INT NULL"),
+            ("variant_sku", "VARCHAR(80) NULL"),
         ],
         "sms_logs": [
             ("dlt_pe_id", "VARCHAR(60) NULL"),
@@ -195,7 +213,15 @@ def init_db_and_seed() -> None:
         Supplier,
     )
     from models.user import User
-    from models.product import Brand, Category, Product, ProductImage, ProductVariant
+    from models.product import (  # noqa: F401
+        BeautyCollection,
+        Brand,
+        Category,
+        FrequentlyBoughtAssociation,
+        Product,
+        ProductImage,
+        ProductVariant,
+    )
     from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent  # noqa: F401
     from models.cart import CartItem  # noqa: F401
     from models.extras import (

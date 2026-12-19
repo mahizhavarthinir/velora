@@ -184,6 +184,12 @@ class OrderItem(db.Model):
     )
     product_name = db.Column(db.String(180), nullable=False)
     product_image = db.Column(db.String(500), nullable=True)
+    variant_id = db.Column(
+        db.Integer,
+        db.ForeignKey("product_variants.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    variant_sku = db.Column(db.String(80), nullable=True)
     selected_variant = db.Column(db.String(120), nullable=True)
     quantity = db.Column(db.Integer, nullable=False)
     price = db.Column(db.Numeric(10, 2), nullable=False)
@@ -203,6 +209,8 @@ class OrderItem(db.Model):
             "product_id": self.product_id,
             "product_name": self.product_name,
             "product_image": self.product_image or "/static/images/prod-headphones.jpg",
+            "variant_id": self.variant_id,
+            "variant_sku": self.variant_sku or "",
             "selected_variant": self.selected_variant or "Standard",
             "quantity": self.quantity,
             "price": float(self.price),

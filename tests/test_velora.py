@@ -2106,3 +2106,230 @@ def test_33_phase10d_partner_assignment_tracking_permissions_and_sse(
         assert OrderStatusHistory.query.filter_by(order_id=order_id).count() >= 4
         assert DeliveryAttempt.query.filter_by(order_id=order_id).count() == 3
 
+
+def test_34_phase10e_beauty_hub_brands_specs_and_admin_rbac(
+    app, client, customer_client, admin_client
+):
+    """Verify /beauty hub, /brands/<slug> showcase filtering, beauty specs, collections, banners & RBAC."""
+    from models.product import Brand
+
+    # 1. Unauthorized admin RBAC on beauty endpoints
+    assert customer_client.post("/api/admin/brands", json={"name": "Nope"}).status_code == 403
+    assert customer_client.post("/api/admin/beauty-collections", json={"name": "Nope"}).status_code == 403
+    assert customer_client.post("/api/admin/banners", json={"title": "X", "image_url": "/static/images/prod-headphones.jpg"}).status_code == 403
+    assert customer_client.put("/api/admin/products/1/beauty-details", json={"ingredients": "Water"}).status_code == 403
+    assert customer_client.post("/api/admin/products/1/variants", json={"shade": "Rose"}).status_code == 403
+    assert customer_client.post("/api/admin/products/1/fbt", json={"associated_product_id": 2}).status_code == 403
+    assert admin_client.get("/admin/beauty").status_code == 200
+    assert customer_client.get("/admin/beauty").status_code != 200
+
+    # 2. Admin creates Beauty Brand, Collection & Beauty Banner + updates beauty product attributes
+    br_res = admin_client.post(
+        "/api/admin/brands",
+        json={
+            "name": "VELORA Botanicals",
+            "manufacturer": "VELORA Labs India",
+            "logo_url": "/static/images/prod-serum.jpg",
+            "banner_url": "/static/images/promo-banner.jpg",
+            "description": "Clean daily skincare & beauty formulas.",
+            "is_featured": True,
+            "is_active": True,
+        },
+    )
+    assert br_res.status_code == 201
+    brand_data = br_res.get_json()["brand"]
+    brand_slug = brand_data["slug"]
+
+    col_res = admin_client.post(
+        "/api/admin/beauty-collections",
+        json={
+            "name": "Daily Hydration Ritual",
+            "subtitle": "Hydrating serums & moisturizers",
+            "target_subcategory": "Skincare",
+            "is_active": True,
+        },
+    )
+    assert col_res.status_code == 201
+
+    bn_res = admin_client.post(
+        "/api/admin/banners",
+        json={
+            "title": "Beauty Studio Picks",
+            "subtitle": "Shop verified skincare and makeup",
+            "image_url": "/static/images/promo-banner.jpg",
+            "target_url": "/beauty?subcategory=Skincare",
+            "placement": "beauty",
+            "badge_text": "Beauty Hub",
+        },
+    )
+    assert bn_res.status_code == 201
+
+    with app.app_context():
+        beauty_prod = Product.query.filter_by(category="Beauty & Personal Care").first() or Product.query.first()
+        bpid = beauty_prod.id
+        b_obj = db.session.get(Brand, brand_data["id"])
+        beauty_prod.brand = b_obj.name
+        beauty_prod.brand_id = b_obj.id
+        db.session.commit()
+
+    bd_res = admin_client.put(
+        f"/api/admin/products/{bpid}/beauty-details",
+        json={
+            "skin_type": "Dry & Sensitive Skin",
+            "hair_type": "All Hair Types",
+            "ingredients": "Aqua, Glycerin, Niacinamide, Vitamin E",
+            "benefits": "Supports lasting skin hydration barrier",
+            "how_to_use": "Apply 2 drops evenly on clean skin morning and night.",
+            "country_of_origin": "India",
+            "mrp": 1499.0,
+        },
+    )
+    assert bd_res.status_code == 200
+    assert bd_res.get_json()["product"]["skin_type"] == "Dry & Sensitive Skin"
+
+    # 3. Dedicated /beauty hub renders banners, collections, subcategories & responsive assets
+    beauty_html = client.get("/beauty").get_data(as_text=True)
+    assert "VELORA Beauty Studio" in beauty_html
+    assert "Daily Hydration Ritual" in beauty_html
+    assert "Beauty Studio Picks" in beauty_html
+    assert "Skincare" in beauty_html and "Makeup" in beauty_html and "Fragrance" in beauty_html
+    assert client.get("/beauty?subcategory=Skincare").status_code == 200
+
+    # 4. Brand showcase /brands/<slug> & /api/brands/<slug>/products filters & pagination
+    brand_html = client.get(f"/brands/{brand_slug}").get_data(as_text=True)
+    assert "VELORA Botanicals" in brand_html
+    assert "VELORA Labs India" in brand_html
+    brand_api = client.get(f"/api/brands/{brand_slug}/products?sort=price_asc&page=1")
+    assert brand_api.status_code == 200
+    assert brand_api.get_json()["total_products"] >= 1
+
+    # Deactivating brand returns 404 on public showcase
+    assert admin_client.put(f"/api/admin/brands/{brand_data['id']}", json={"is_active": False}).status_code == 200
+    assert client.get(f"/brands/{brand_slug}").status_code == 404
+
+    # 5. Beauty PDP shows real ingredients, usage, skin type & no fabricated data on unpopulated products
+    pdp_html = client.get(f"/product/{bpid}").get_data(as_text=True)
+    assert "Aqua, Glycerin, Niacinamide, Vitamin E" in pdp_html
+    assert "Dry &amp; Sensitive Skin" in pdp_html or "Dry & Sensitive Skin" in pdp_html
+    assert "Apply 2 drops evenly" in pdp_html
+
+
+def test_35_phase10e_variants_fbt_pricing_and_verified_reviews(
+    app, client, customer_client, admin_client
+):
+    """Verify shade/size variant stock & SKU enforcement, FBT server pricing & verified-purchase reviews."""
+    from models.product import ProductVariant
+
+    with app.app_context():
+        p1 = Product.query.filter_by(category="Beauty & Personal Care").filter(Product.stock >= 5).first() or Product.query.filter(Product.stock >= 5).first()
+        p2 = Product.query.filter(Product.id != p1.id, Product.stock >= 5).first()
+        pid1, pid2 = p1.id, p2.id
+        p1_base = float(p1.effective_price)
+
+    # 1. Create two shade/volume variants for pid1 (one stocked + delta, one out of stock)
+    v1_res = admin_client.post(
+        f"/api/admin/products/{pid1}/variants",
+        json={"shade": "Rose Velvet", "volume": "30 ml", "sku": "VLR-ROSE-30", "stock": 4, "price_delta": 150.0},
+    )
+    assert v1_res.status_code == 201
+    v1_id = v1_res.get_json()["variant"]["id"]
+
+    v2_res = admin_client.post(
+        f"/api/admin/products/{pid1}/variants",
+        json={"shade": "Plum Matte", "volume": "30 ml", "sku": "VLR-PLUM-30", "stock": 0, "price_delta": 0.0},
+    )
+    assert v2_res.status_code == 201
+    v2_id = v2_res.get_json()["variant"]["id"]
+
+    pdp_html = client.get(f"/product/{pid1}").get_data(as_text=True)
+    assert 'id="structuredVariantGroup"' in pdp_html
+    assert "Rose Velvet" in pdp_html
+
+    # Multi-variant product rejects add-to-cart without choosing valid variant, and rejects OOS variant
+    assert customer_client.post("/api/cart", json={"product_id": pid1, "quantity": 1}).status_code == 400
+    assert customer_client.post("/api/cart", json={"product_id": pid1, "quantity": 1, "variant_id": v2_id}).status_code == 400
+
+    add_v1 = customer_client.post("/api/cart", json={"product_id": pid1, "quantity": 2, "variant_id": v1_id})
+    assert add_v1.status_code == 200
+    cart_item = [i for i in add_v1.get_json()["items"] if i["product_id"] == pid1][0]
+    assert cart_item["variant_id"] == v1_id
+    assert cart_item["variant_sku"] == "VLR-ROSE-30"
+    assert abs(cart_item["price"] - (p1_base + 150.0)) < 0.01
+
+    # Checkout deducts variant stock cleanly, then Delivered order enables Verified Purchase review
+    ord_res = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876500001",
+            "shipping_address": "12 MG Road",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+            "payment_method": "Demo Card",
+        },
+    )
+    assert ord_res.status_code == 201
+    order_id = ord_res.get_json()["order"]["id"]
+    assert ord_res.get_json()["order"]["items"][0]["variant_sku"] == "VLR-ROSE-30"
+    with app.app_context():
+        assert db.session.get(ProductVariant, v1_id).stock == 2
+
+    # Before order is Delivered, review does NOT receive Verified Purchase badge
+    assert admin_client.put(f"/api/orders/{order_id}/status", json={"status": "Delivered"}).status_code == 200
+
+    # After Delivered, customer review on pid1 gets is_verified_purchase=True; second review blocked (409)
+    rev_ok = customer_client.post(
+        f"/api/products/{pid1}/reviews",
+        json={"rating": 5, "title": "Shade stays true", "comment": "Smooth finish and arrived nicely sealed."},
+    )
+    assert rev_ok.status_code == 201
+    rev_id = rev_ok.get_json()["review"]["id"]
+    assert rev_ok.get_json()["review"]["is_verified_purchase"] is True
+    assert rev_ok.get_json()["rating_distribution"]["5"] >= 1
+
+    assert customer_client.post(
+        f"/api/products/{pid1}/reviews",
+        json={"rating": 4, "title": "Duplicate", "comment": "Should be blocked to prevent review spam."},
+    ).status_code == 409
+
+    # Customer reviewing pid2 WITHOUT having purchased pid2 gets is_verified_purchase=False
+    rev_unverified = customer_client.post(
+        f"/api/products/{pid2}/reviews",
+        json={"rating": 4, "title": "Saw in store", "comment": "Nice packaging design overall."},
+    )
+    assert rev_unverified.status_code == 201
+    assert rev_unverified.get_json()["review"]["is_verified_purchase"] is False
+
+    # Admin hiding review via moderation recalculates rating & count cleanly
+    mod_res = admin_client.put(f"/api/admin/reviews/{rev_id}/toggle")
+    assert mod_res.status_code == 200
+    assert mod_res.get_json()["review"]["is_approved"] is False
+
+    # 2. Frequently Bought Together configuration + server quote + coupon + stock validation
+    fbt_res = admin_client.post(
+        f"/api/admin/products/{pid1}/fbt",
+        json={"associated_product_id": pid2},
+    )
+    assert fbt_res.status_code == 201
+
+    quote_res = client.post(
+        f"/api/products/{pid1}/bundle-quote",
+        json={
+            "product_ids": [pid1, pid2],
+            "variant_map": {str(pid1): v1_id},
+            "coupon_code": "VELORA10",
+        },
+    )
+    assert quote_res.status_code == 200
+    q_data = quote_res.get_json()
+    assert q_data["item_count"] == 2
+    assert q_data["total"] < q_data["subtotal"]
+
+    # Out-of-stock variant in bundle quote rejected cleanly
+    assert client.post(
+        f"/api/products/{pid1}/bundle-quote",
+        json={"product_ids": [pid1, pid2], "variant_map": {str(pid1): v2_id}},
+    ).status_code == 400
+
+

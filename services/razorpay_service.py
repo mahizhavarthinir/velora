@@ -207,13 +207,18 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
     db.session.add(order)
     db.session.flush()
 
-    for product, qty, unit_price, variant in snap["line_specs"]:
+    for entry in snap["line_specs"]:
+        product, qty, unit_price, variant = entry[0], entry[1], entry[2], entry[3]
+        vid = entry[4] if len(entry) > 4 else None
+        v_sku = entry[5] if len(entry) > 5 else None
         db.session.add(
             OrderItem(
                 order_id=order.id,
                 product_id=product.id,
                 product_name=product.name,
                 product_image=product.image,
+                variant_id=vid,
+                variant_sku=v_sku,
                 selected_variant=variant or "Standard",
                 quantity=qty,
                 price=unit_price,

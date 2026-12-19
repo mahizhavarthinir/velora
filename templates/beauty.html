@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}VELORA Beauty &amp; Personal Care — Studio{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Beauty &amp; Personal Care Destination</span>
+    <h1 class="page-hero__title">VELORA Beauty Studio</h1>
+    <p class="page-hero__subtitle">
+      Explore {{ total_beauty_count }} Beauty &amp; Personal Care essentials across skincare, makeup, haircare, fragrance, bath &amp; body, and grooming.
+    </p>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:16px;">
+      <a href="{{ url_for('beauty.beauty_hub_page') }}" class="btn {% if not active_subcategory %}btn--primary{% else %}btn--outline{% endif %} btn--sm">All Beauty</a>
+      {% for sec in subhub_sections %}
+      <a href="{{ url_for('beauty.beauty_hub_page', subcategory=sec.key) }}" class="btn {% if active_subcategory|lower == sec.key|lower %}btn--primary{% else %}btn--outline{% endif %} btn--sm">{{ sec.label }} ({{ sec.count }})</a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+{% if beauty_banners %}
+<section class="section section--tight">
+  <div class="container" style="display:grid; gap:16px;">
+    {% for banner in beauty_banners %}
+    <div class="promo-banner">
+      <div>
+        {% if banner.badge_text %}<span class="pill pill--flash" style="margin-bottom:8px;">{{ banner.badge_text }}</span>{% endif %}
+        <h2 style="font-size:1.55rem; margin-bottom:6px;">{{ banner.title }}</h2>
+        {% if banner.subtitle %}<p style="color:var(--muted); margin:0 0 12px;">{{ banner.subtitle }}</p>{% endif %}
+        <a href="{{ banner.target_url or url_for('beauty.beauty_hub_page') }}" class="btn btn--primary btn--sm">Explore Beauty</a>
+      </div>
+      <img src="{{ banner.image_url }}" alt="{{ banner.title }}" style="width:220px; max-height:140px; object-fit:cover; border-radius:var(--radius-md);">
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if beauty_collections %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Curated Beauty Edit</span>
+        <h2 class="section__title">Beauty Collections</h2>
+      </div>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:16px;">
+      {% for col in beauty_collections %}
+      <a href="{{ url_for('beauty.beauty_hub_page', subcategory=col.target_subcategory) if col.target_subcategory else url_for('products.shop_page', category='Beauty & Personal Care') }}" class="card-panel" style="display:block; text-decoration:none;">
+        {% if col.banner_url %}
+        <img src="{{ col.banner_url }}" alt="{{ col.name }}" style="width:100%; height:130px; object-fit:cover; border-radius:var(--radius-sm); margin-bottom:10px;">
+        {% endif %}
+        <h3 style="font-size:1.05rem; margin-bottom:4px;">{{ col.name }}</h3>
+        {% if col.subtitle %}<p style="font-size:0.84rem; color:var(--muted); margin:0;">{{ col.subtitle }}</p>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if featured_brands %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Authentic Labels</span>
+        <h2 class="section__title">Featured Beauty Brands</h2>
+      </div>
+    </div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:12px;">
+      {% for brand in featured_brands %}
+      <a href="{{ url_for('beauty.brand_showcase_page', slug=brand.slug) }}" class="card-panel" style="display:flex; flex-direction:column; gap:6px; padding:14px; text-decoration:none;">
+        {% if brand.logo_url %}
+        <img src="{{ brand.logo_url }}" alt="{{ brand.name }}" style="height:36px; width:auto; object-fit:contain; align-self:flex-start;">
+        {% endif %}
+        <strong style="color:var(--charcoal); font-size:0.95rem;">{{ brand.name }}</strong>
+        <span style="font-size:0.78rem; color:var(--coral); font-weight:600;">Explore Brand &rarr;</span>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if beauty_offers %}
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Limited Savings</span>
+        <h2 class="section__title">Beauty Offers &amp; Discounts</h2>
+      </div>
+      <a href="{{ url_for('products.shop_page', category='Beauty & Personal Care') }}" class="link-arrow">All Beauty Products &rarr;</a>
+    </div>
+    <div class="product-grid">
+      {% for product in beauty_offers[:4] %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Most Loved</span>
+        <h2 class="section__title">{{ active_subcategory if active_subcategory else 'Trending Beauty Picks' }}</h2>
+      </div>
+    </div>
+    <div class="product-grid">
+      {% for product in trending_beauty[:4] %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Fresh Drops</span>
+        <h2 class="section__title">New Arrivals in Beauty</h2>
+      </div>
+    </div>
+    <div class="product-grid">
+      {% for product in new_arrivals_beauty[:4] %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section__header">
+      <div>
+        <span class="section__eyebrow">Top Rated Favorites</span>
+        <h2 class="section__title">Beauty Best Sellers</h2>
+      </div>
+    </div>
+    <div class="product-grid">
+      {% for product in best_sellers_beauty[:4] %}
+      {% include "_product_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endblock %}

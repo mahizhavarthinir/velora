@@ -47,9 +47,12 @@ class Brand(db.Model):
     name = db.Column(db.String(80), unique=True, nullable=False, index=True)
     slug = db.Column(db.String(100), unique=True, nullable=False)
     logo_url = db.Column(db.String(500), nullable=True)
+    banner_url = db.Column(db.String(500), nullable=True)
     manufacturer = db.Column(db.String(140), nullable=True)
     description = db.Column(db.String(300), nullable=True)
     is_featured = db.Column(db.Boolean, nullable=False, default=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -62,9 +65,12 @@ class Brand(db.Model):
             "name": self.name,
             "slug": self.slug,
             "logo_url": self.logo_url or "",
+            "banner_url": self.banner_url or "",
             "manufacturer": self.manufacturer or self.name,
             "description": self.description or "",
             "is_featured": bool(self.is_featured),
+            "is_active": bool(self.is_active),
+            "sort_order": int(self.sort_order or 0),
         }
         if product_count is not None:
             data["product_count"] = product_count
@@ -113,8 +119,10 @@ class ProductVariant(db.Model):
     )
     sku = db.Column(db.String(80), nullable=True)
     variant_name = db.Column(db.String(120), nullable=False)
+    shade = db.Column(db.String(80), nullable=True)
     color = db.Column(db.String(60), nullable=True)
     size = db.Column(db.String(60), nullable=True)
+    volume = db.Column(db.String(60), nullable=True)
     model = db.Column(db.String(80), nullable=True)
     price_delta = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     stock = db.Column(db.Integer, nullable=False, default=0)
@@ -125,10 +133,13 @@ class ProductVariant(db.Model):
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "product_id": self.product_id,
             "sku": self.sku or "",
             "variant_name": self.variant_name,
+            "shade": self.shade or "",
             "color": self.color or "",
             "size": self.size or "",
+            "volume": self.volume or "",
             "model": self.model or "",
             "price_delta": float(self.price_delta or 0),
             "stock": int(self.stock or 0),
@@ -154,6 +165,11 @@ class Product(db.Model):
         db.Integer, db.ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
     )
     description = db.Column(db.Text, nullable=False)
+    ingredients = db.Column(db.Text, nullable=True)
+    benefits = db.Column(db.Text, nullable=True)
+    how_to_use = db.Column(db.Text, nullable=True)
+    skin_type = db.Column(db.String(120), nullable=True)
+    hair_type = db.Column(db.String(120), nullable=True)
     specifications = db.Column(db.Text, nullable=True)  # JSON dict of verified specs
     data_source = db.Column(db.String(60), nullable=True)
     price = db.Column(db.Numeric(10, 2), nullable=False)
@@ -302,6 +318,7 @@ class Product(db.Model):
             "id": self.id,
             "name": self.name,
             "brand": self.brand or "VELORA",
+            "brand_slug": self.brand_obj.slug if self.brand_obj else "",
             "manufacturer": self.manufacturer or self.brand or "VELORA Commerce",
             "sku": self.sku or f"VLR-{self.id:05d}",
             "gtin_barcode": self.gtin_barcode or None,
@@ -309,6 +326,11 @@ class Product(db.Model):
             "verification_status": self.verification_status or "unverified",
             "supplier_id": self.supplier_id,
             "description": self.description,
+            "ingredients": self.ingredients or "",
+            "benefits": self.benefits or "",
+            "how_to_use": self.how_to_use or "",
+            "skin_type": self.skin_type or "",
+            "hair_type": self.hair_type or "",
             "specifications": self.get_specifications(),
             "data_source": self.data_source or "Curated Catalog",
             "price": eff_price,
@@ -339,4 +361,90 @@ class Product(db.Model):
             if self.flash_sale_ends_at
             else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class BeautyCollection(db.Model):
+    __tablename__ = "beauty_collections"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), unique=True, nullable=False)
+    slug = db.Column(db.String(140), unique=True, nullable=False, index=True)
+    subtitle = db.Column(db.String(220), nullable=True)
+    description = db.Column(db.Text, nullable=True)
+    banner_url = db.Column(db.String(500), nullable=True)
+    target_subcategory = db.Column(db.String(80), nullable=True)
+    product_ids = db.Column(db.Text, nullable=True)  # JSON list of curated product IDs
+    is_active = db.Column(db.Boolean, nullable=False, default=True, index=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def get_product_ids(self) -> list[int]:
+        if not self.product_ids:
+            return []
+        try:
+            parsed = json.loads(self.product_ids)
+            return [int(x) for x in parsed if str(x).isdigit()] if isinstance(parsed, list) else []
+        except Exception:
+            return [int(x.strip()) for x in self.product_ids.split(",") if x.strip().isdigit()]
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "slug": self.slug,
+            "subtitle": self.subtitle or "",
+            "description": self.description or "",
+            "banner_url": self.banner_url or "",
+            "target_subcategory": self.target_subcategory or "",
+            "product_ids": self.get_product_ids(),
+            "is_active": bool(self.is_active),
+            "sort_order": int(self.sort_order or 0),
+        }
+
+
+class FrequentlyBoughtAssociation(db.Model):
+    __tablename__ = "frequently_bought_associations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    associated_product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    product = db.relationship("Product", foreign_keys=[product_id])
+    associated_product = db.relationship("Product", foreign_keys=[associated_product_id])
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "product_id", "associated_product_id", name="uq_fbt_product_assoc"
+        ),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "product_id": self.product_id,
+            "associated_product_id": self.associated_product_id,
+            "sort_order": int(self.sort_order or 0),
+            "associated_product": (
+                self.associated_product.to_dict() if self.associated_product else None
+            ),
         }

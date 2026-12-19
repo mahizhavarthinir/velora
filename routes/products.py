@@ -2,6 +2,8 @@ import csv
 import difflib
 import io
 import json
+import os
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from flask import Blueprint, abort, current_app, jsonify, render_template, request, session
@@ -9,13 +11,71 @@ from sqlalchemy import or_
 from database import db
 from models.extras import Coupon, RecentlyViewed, Review, WishlistItem
 from models.operations import Banner, StockMovement, Supplier
-from models.product import Brand, Category, Product, ProductImage, ProductVariant
+from models.order import Order, OrderItem
+from models.product import (
+    Brand,
+    Category,
+    FrequentlyBoughtAssociation,
+    Product,
+    ProductImage,
+    ProductVariant,
+)
 from services.auth_service import admin_required, get_current_user, login_required
 from services.catalog_seed import CATEGORY_ALIASES
 from services.currency_service import get_active_currency, get_inr_to_usd_info
-from services.security_service import record_audit_log
+from services.security_service import record_audit_log, validate_image_upload
 
 products_bp = Blueprint("products", __name__)
+
+
+def _get_frequently_bought_products(product: Product, limit: int = 3) -> tuple[list[Product], bool]:
+    """Return admin-configured FBT products first, else in-stock complementary items without fake stats."""
+    assocs = (
+        FrequentlyBoughtAssociation.query.filter_by(product_id=product.id)
+        .order_by(FrequentlyBoughtAssociation.sort_order.asc(), FrequentlyBoughtAssociation.id.asc())
+        .all()
+    )
+    if assocs:
+        configured = [
+            a.associated_product
+            for a in assocs
+            if a.associated_product and a.associated_product.id != product.id and a.associated_product.stock > 0
+        ]
+        if configured:
+            return configured[:limit], True
+
+    fallback = (
+        Product.query.filter(
+            Product.id != product.id,
+            Product.stock > 0,
+            Product.category != product.category,
+        )
+        .order_by(Product.is_best_seller.desc(), Product.rating.desc())
+        .limit(min(2, limit))
+        .all()
+    )
+    return fallback, False
+
+
+def recompute_product_rating(product: Product) -> dict:
+    """Recompute product average rating & rating distribution strictly from approved reviews."""
+    approved_reviews = Review.query.filter_by(
+        product_id=product.id, is_approved=True
+    ).all()
+    dist = {str(s): 0 for s in range(5, 0, -1)}
+    for r in approved_reviews:
+        k = str(max(1, min(5, int(r.rating))))
+        dist[k] += 1
+    if approved_reviews:
+        avg = sum(r.rating for r in approved_reviews) / len(approved_reviews)
+        product.rating = Decimal(f"{avg:.2f}")
+        product.review_count = len(approved_reviews)
+        product.is_rating_verified = True
+    else:
+        product.rating = None
+        product.review_count = 0
+        product.is_rating_verified = False
+    return dist
 
 
 def _parse_decimal(value, field_name: str, allow_none: bool = False):
@@ -221,21 +281,15 @@ def product_details_page(product_id: int):
         .limit(4)
         .all()
     )
-    frequently_bought = (
-        Product.query.filter(
-            Product.id != product.id,
-            Product.stock > 0,
-            Product.category != product.category,
-        )
-        .order_by(Product.is_best_seller.desc(), Product.rating.desc())
-        .limit(2)
-        .all()
-    )
+    frequently_bought, fbt_configured = _get_frequently_bought_products(product)
     reviews = (
         Review.query.filter_by(product_id=product.id, is_approved=True)
         .order_by(Review.created_at.desc())
         .all()
     )
+    dist = {str(s): 0 for s in range(5, 0, -1)}
+    for r in reviews:
+        dist[str(max(1, min(5, int(r.rating))))] += 1
     recently_viewed = _get_recent_products(limit=4, exclude_id=product.id)
 
     return render_template(
@@ -243,6 +297,8 @@ def product_details_page(product_id: int):
         product=product,
         related_products=related_products,
         frequently_bought=frequently_bought,
+        fbt_configured=fbt_configured,
+        rating_distribution=dist,
         reviews=reviews,
         recently_viewed=recently_viewed,
     )
@@ -603,6 +659,7 @@ def api_get_product(product_id: int):
         .limit(4)
         .all()
     )
+    fbt_items, fbt_configured = _get_frequently_bought_products(product)
     reviews = (
         Review.query.filter_by(product_id=product.id, is_approved=True)
         .order_by(Review.created_at.desc())
@@ -613,9 +670,130 @@ def api_get_product(product_id: int):
         {
             "product": product.to_dict(),
             "related_products": [item.to_dict() for item in related],
+            "frequently_bought": [item.to_dict() for item in fbt_items],
+            "fbt_configured": fbt_configured,
             "reviews": [r.to_dict() for r in reviews],
         }
     ), 200
+
+
+@products_bp.route("/api/products/<int:product_id>/bundle-quote", methods=["POST"])
+def api_bundle_quote(product_id: int):
+    """Server-side combined price & stock calculation for Frequently Bought Together selection."""
+    anchor = db.session.get(Product, product_id)
+    if not anchor:
+        return jsonify({"error": "Product not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get("product_ids") or [product_id]
+    variant_map = data.get("variant_map") or {}
+    coupon_code = (data.get("coupon_code") or "").strip().upper() or None
+
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify({"error": "Select at least one product for bundle pricing."}), 400
+
+    clean_ids = []
+    for x in raw_ids:
+        try:
+            pid = int(x)
+            if pid not in clean_ids:
+                clean_ids.append(pid)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid product ID in bundle."}), 400
+
+    items_out = []
+    subtotal = Decimal("0.00")
+    out_of_stock_names = []
+
+    for pid in clean_ids:
+        prod = db.session.get(Product, pid)
+        if not prod:
+            return jsonify({"error": f"Product #{pid} not found."}), 404
+
+        vid_raw = variant_map.get(str(pid)) if isinstance(variant_map, dict) else None
+        v_obj = db.session.get(ProductVariant, int(vid_raw)) if vid_raw not in (None, "") else None
+        if v_obj and v_obj.product_id != pid:
+            return jsonify({"error": f"Invalid variant selected for '{prod.name}'."}), 400
+
+        eff_stock = min(prod.stock, v_obj.stock) if v_obj else prod.stock
+        if eff_stock <= 0:
+            out_of_stock_names.append(prod.name)
+
+        unit_price = Decimal(f"{prod.effective_price:.2f}")
+        if v_obj and v_obj.price_delta:
+            unit_price = max(Decimal("0.00"), unit_price + Decimal(f"{float(v_obj.price_delta):.2f}"))
+        subtotal += unit_price
+        items_out.append(
+            {
+                "product_id": prod.id,
+                "name": prod.name,
+                "variant_id": v_obj.id if v_obj else None,
+                "unit_price": float(unit_price),
+                "stock": eff_stock,
+                "in_stock": eff_stock > 0,
+            }
+        )
+
+    if out_of_stock_names:
+        return (
+            jsonify(
+                {
+                    "error": f"Insufficient stock for selected bundle item(s): {', '.join(out_of_stock_names)}.",
+                    "items": items_out,
+                }
+            ),
+            400,
+        )
+
+    discount_amount = Decimal("0.00")
+    coupon_msg = ""
+    if coupon_code:
+        cp = Coupon.query.filter_by(code=coupon_code).first()
+        if not cp:
+            return jsonify({"error": f"Coupon '{coupon_code}' is invalid."}), 400
+        ok, msg = cp.is_currently_valid(float(subtotal))
+        if not ok:
+            return jsonify({"error": msg}), 400
+        discount_amount = Decimal(f"{cp.compute_discount(float(subtotal)):.2f}")
+        coupon_msg = msg
+
+    final_total = max(Decimal("0.00"), subtotal - discount_amount)
+    return (
+        jsonify(
+            {
+                "items": items_out,
+                "item_count": len(items_out),
+                "subtotal": float(subtotal),
+                "discount_amount": float(discount_amount),
+                "coupon_code": coupon_code or "",
+                "coupon_message": coupon_msg,
+                "total": float(final_total),
+            }
+        ),
+        200,
+    )
+
+
+@products_bp.route("/api/products/<int:product_id>/reviews/upload-image", methods=["POST"])
+@login_required
+def api_upload_review_image(product_id: int):
+    product = db.session.get(Product, product_id)
+    if not product:
+        return jsonify({"error": "Product not found."}), 404
+    file_obj = request.files.get("image")
+    if not file_obj:
+        return jsonify({"error": "Review image file is required."}), 400
+    ok, err, raw_bytes = validate_image_upload(file_obj)
+    if not ok:
+        return jsonify({"error": err}), 400
+    ext = (file_obj.filename.rsplit(".", 1)[-1].lower() if "." in (file_obj.filename or "") else "jpg")
+    if ext not in ("png", "jpg", "jpeg", "webp", "gif"):
+        ext = "jpg"
+    fname = f"review_{product_id}_{uuid.uuid4().hex[:10]}.{ext}"
+    out_path = os.path.join(current_app.config["UPLOAD_FOLDER"], fname)
+    with open(out_path, "wb") as fp:
+        fp.write(raw_bytes)
+    return jsonify({"image_url": f"/static/uploads/{fname}"}), 201
 
 
 @products_bp.route("/api/products/<int:product_id>/reviews", methods=["GET", "POST"])
@@ -630,15 +808,33 @@ def api_product_reviews(product_id: int):
             .order_by(Review.created_at.desc())
             .all()
         )
-        return jsonify({"reviews": [r.to_dict() for r in reviews]}), 200
+        dist = {str(s): 0 for s in range(5, 0, -1)}
+        for r in reviews:
+            dist[str(max(1, min(5, int(r.rating))))] += 1
+        return jsonify(
+            {
+                "reviews": [r.to_dict() for r in reviews],
+                "rating": float(product.rating) if product.rating is not None else None,
+                "review_count": int(product.review_count or 0),
+                "rating_distribution": dist,
+            }
+        ), 200
 
     user = get_current_user()
     if not user:
         return jsonify({"error": "Please sign in to post a review."}), 401
 
+    existing = Review.query.filter_by(product_id=product.id, user_id=user.id).first()
+    if existing:
+        return jsonify({"error": "You have already submitted a review for this product."}), 409
+
     data = request.get_json(silent=True) or {}
     title = (data.get("title") or "").strip()
     comment = (data.get("comment") or "").strip()
+    raw_img = (data.get("image_url") or "").strip()[:500]
+    if raw_img and not (raw_img.startswith("/static/") or raw_img.startswith("https://")):
+        return jsonify({"error": "Review image URL must be a valid uploaded path or https:// URL."}), 400
+
     try:
         rating = int(data.get("rating", 5))
     except (TypeError, ValueError):
@@ -649,35 +845,42 @@ def api_product_reviews(product_id: int):
     if len(title) < 3 or len(comment) < 8:
         return jsonify({"error": "Please write a review title and at least 8 characters of feedback."}), 400
 
+    has_completed_order = (
+        OrderItem.query.join(Order, Order.id == OrderItem.order_id)
+        .filter(
+            Order.user_id == user.id,
+            OrderItem.product_id == product.id,
+            Order.status == "Delivered",
+            Order.payment_status.in_(("Paid", "Demo Paid")),
+        )
+        .first()
+        is not None
+    )
+
     review = Review(
         product_id=product.id,
         user_id=user.id,
         reviewer_name=user.name,
         rating=rating,
-        title=title,
+        title=title[:160],
         comment=comment,
+        image_url=raw_img or None,
         is_approved=True,
+        is_verified_purchase=has_completed_order,
     )
     db.session.add(review)
     db.session.flush()
 
-    # Update live rating aggregate
-    approved_reviews = Review.query.filter_by(
-        product_id=product.id, is_approved=True
-    ).all()
-    if approved_reviews:
-        avg = sum(r.rating for r in approved_reviews) / len(approved_reviews)
-        product.rating = Decimal(f"{avg:.2f}")
-        product.review_count = max(product.review_count or 0, len(approved_reviews))
-        product.is_rating_verified = True
+    dist = recompute_product_rating(product)
     db.session.commit()
 
     return jsonify(
         {
             "message": "Review published.",
             "review": review.to_dict(),
-            "rating": float(product.rating),
+            "rating": float(product.rating) if product.rating is not None else None,
             "review_count": product.review_count,
+            "rating_distribution": dist,
         }
     ), 201
 

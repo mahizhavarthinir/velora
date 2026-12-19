@@ -63,6 +63,9 @@
           <li>
             <a href="{{ url_for('products.shop_page') }}" class="nav-link {% if request.endpoint == 'products.shop_page' and not request.args.get('new_arrival') and not request.args.get('flash_sale') %}is-active{% endif %}">Shop</a>
           </li>
+          <li>
+            <a href="{{ url_for('beauty.beauty_hub_page') }}" class="nav-link {% if request.endpoint == 'beauty.beauty_hub_page' %}is-active{% endif %}">Beauty</a>
+          </li>
           <li class="nav-dropdown">
             <a href="{{ url_for('products.shop_page') }}" class="nav-link">Categories &#9662;</a>
             <div class="mega-menu" aria-label="Category Mega Menu">

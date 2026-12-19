@@ -58,6 +58,7 @@ class Review(db.Model):
     comment = db.Column(db.Text, nullable=False)
     is_approved = db.Column(db.Boolean, nullable=False, default=True)
     is_verified_purchase = db.Column(db.Boolean, nullable=False, default=False)
+    image_url = db.Column(db.String(500), nullable=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -80,6 +81,7 @@ class Review(db.Model):
             "comment": self.comment,
             "is_approved": bool(self.is_approved),
             "is_verified_purchase": bool(self.is_verified_purchase),
+            "image_url": self.image_url or "",
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

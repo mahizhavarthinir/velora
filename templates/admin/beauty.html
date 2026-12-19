@@ -1,0 +1,112 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Beauty &amp; Brands — VELORA Admin{% endblock %}
+{% block page_heading %}Beauty &amp; Personal Care Administration{% endblock %}
+
+{% block admin_content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:20px;">
+  <p style="margin:0; color:var(--muted);">Manage Brands, Beauty Collections, Beauty Banners, Product Ingredients/Specs, Shade/Size Variants, and Frequently Bought Together pairs.</p>
+  <a href="{{ url_for('admin.reviews_page') }}" class="btn btn--outline btn--sm">Open Review Moderation &rarr;</a>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:18px; margin-bottom:24px;">
+  <div class="card-panel">
+    <h2 style="font-size:1.08rem; margin-bottom:12px;">Create / Edit Brand</h2>
+    <form id="brandAdminForm" style="display:grid; gap:10px;">
+      <input type="hidden" id="brId">
+      <input type="text" id="brName" class="input" placeholder="Brand Name *" required>
+      <input type="text" id="brManufacturer" class="input" placeholder="Manufacturer Name">
+      <input type="url" id="brLogo" class="input" placeholder="Logo URL (https://... or /static/...)">
+      <input type="url" id="brBanner" class="input" placeholder="Banner Image URL">
+      <input type="text" id="brDesc" class="input" placeholder="Short brand description">
+      <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem;">
+        <input type="checkbox" id="brFeatured"> Featured Brand
+        <input type="checkbox" id="brActive" checked style="margin-left:10px;"> Active
+      </label>
+      <button type="submit" class="btn btn--primary btn--sm">Save Brand</button>
+    </form>
+  </div>
+
+  <div class="card-panel">
+    <h2 style="font-size:1.08rem; margin-bottom:12px;">Beauty Collection &amp; Banners</h2>
+    <form id="collectionAdminForm" style="display:grid; gap:10px; margin-bottom:18px;">
+      <input type="text" id="colName" class="input" placeholder="Collection Name (e.g. Summer Glow)" required>
+      <input type="text" id="colSubtitle" class="input" placeholder="Subtitle">
+      <input type="text" id="colSubcat" class="input" placeholder="Target Subcategory (e.g. Skincare)">
+      <input type="text" id="colBanner" class="input" placeholder="Banner URL (optional)">
+      <button type="submit" class="btn btn--dark btn--sm">Create Beauty Collection</button>
+    </form>
+    <form id="bannerAdminForm" style="display:grid; gap:8px; padding-top:14px; border-top:1px solid var(--border);">
+      <div style="font-size:0.84rem; font-weight:700;">Add Beauty Banner</div>
+      <input type="text" id="bnTitle" class="input" placeholder="Banner Headline" required>
+      <input type="text" id="bnImg" class="input" placeholder="Image URL (/static/images/...)" required>
+      <input type="text" id="bnTarget" class="input" value="/beauty" placeholder="Target Link (/beauty)">
+      <button type="submit" class="btn btn--outline btn--sm">Publish Beauty Banner</button>
+    </form>
+  </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); gap:18px; margin-bottom:24px;">
+  <div class="card-panel">
+    <h2 style="font-size:1.08rem; margin-bottom:12px;">Beauty Product Ingredients &amp; Specs</h2>
+    <form id="productBeautyForm" style="display:grid; gap:10px;">
+      <input type="number" id="pbId" class="input" placeholder="Product ID *" min="1" required>
+      <input type="text" id="pbSkin" class="input" placeholder="Skin Type (e.g. All Skin Types, Dry, Sensitive)">
+      <input type="text" id="pbHair" class="input" placeholder="Hair Type (if applicable)">
+      <textarea id="pbIngredients" class="textarea" rows="2" placeholder="Verified Ingredients list"></textarea>
+      <textarea id="pbBenefits" class="textarea" rows="2" placeholder="Product Benefits"></textarea>
+      <textarea id="pbHowToUse" class="textarea" rows="2" placeholder="How to Use instructions"></textarea>
+      <button type="submit" class="btn btn--primary btn--sm">Save Beauty Details</button>
+    </form>
+  </div>
+
+  <div class="card-panel">
+    <h2 style="font-size:1.08rem; margin-bottom:12px;">Shade / Size Variants &amp; FBT Pairing</h2>
+    <form id="variantAdminForm" style="display:grid; gap:8px; margin-bottom:16px;">
+      <input type="number" id="vrProductId" class="input" placeholder="Product ID *" min="1" required>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <input type="text" id="vrShade" class="input" placeholder="Shade / Colour">
+        <input type="text" id="vrVolume" class="input" placeholder="Volume / Size (e.g. 50 ml)">
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+        <input type="text" id="vrSku" class="input" placeholder="Variant SKU">
+        <input type="number" id="vrStock" class="input" placeholder="Stock" min="0" value="10">
+        <input type="number" id="vrDelta" class="input" placeholder="Price +/-" step="0.01" value="0">
+      </div>
+      <button type="submit" class="btn btn--primary btn--sm">Add Shade/Size Variant</button>
+    </form>
+
+    <form id="fbtAdminForm" style="display:grid; gap:8px; padding-top:14px; border-top:1px solid var(--border);">
+      <div style="font-size:0.84rem; font-weight:700;">Frequently Bought Together Link</div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <input type="number" id="fbtProdId" class="input" placeholder="Main Product ID" min="1" required>
+        <input type="number" id="fbtAssocId" class="input" placeholder="Paired Product ID" min="1" required>
+      </div>
+      <button type="submit" class="btn btn--dark btn--sm">Link FBT Companion</button>
+    </form>
+  </div>
+</div>
+
+<div class="table-card">
+  <div style="padding:14px 16px; border-bottom:1px solid var(--border);"><strong>Registered Brands</strong></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Brand</th>
+          <th>Slug</th>
+          <th>Products</th>
+          <th>Featured</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="adminBrandsBody">
+        <tr><td colspan="5" style="color:var(--muted);">Loading brands...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/beauty_admin.js') }}"></script>
+{% endblock %}
