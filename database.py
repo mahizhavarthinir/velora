@@ -168,6 +168,14 @@ def _apply_incremental_migrations() -> None:
             ("approved_refund_amount", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
             ("updated_at", "DATETIME NULL"),
         ],
+        "notifications": [
+            ("category", "VARCHAR(40) NOT NULL DEFAULT 'general'"),
+            ("event_type", "VARCHAR(60) NULL"),
+            ("idempotency_key", "VARCHAR(160) NULL"),
+            ("related_order_id", "INT NULL"),
+            ("related_return_id", "INT NULL"),
+            ("read_at", "DATETIME NULL"),
+        ],
         "sms_logs": [
             ("dlt_pe_id", "VARCHAR(60) NULL"),
             ("idempotency_key", "VARCHAR(120) NULL"),
@@ -244,6 +252,20 @@ def _apply_incremental_migrations() -> None:
                 conn.execute(
                     text("CREATE UNIQUE INDEX `uq_orders_idempotency_key` ON `orders` (`idempotency_key`)")
                 )
+        if dialect == "mysql" and "notifications" in existing_tables:
+            n_indexes = {
+                idx.get("name") for idx in inspector.get_indexes("notifications") if idx.get("name")
+            }
+            for idx_name, col_name, uniq in (
+                ("ix_notifications_category", "category", False),
+                ("ix_notifications_event_type", "event_type", False),
+                ("uq_notifications_idempotency_key", "idempotency_key", True),
+            ):
+                if idx_name not in n_indexes:
+                    kind = "UNIQUE INDEX" if uniq else "INDEX"
+                    conn.execute(
+                        text(f"CREATE {kind} `{idx_name}` ON `notifications` (`{col_name}`)")
+                    )
 
 
 def init_db_and_seed() -> None:
@@ -274,6 +296,11 @@ def init_db_and_seed() -> None:
         ProductVariant,
     )
     from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent, RefundTransaction  # noqa: F401
+    from models.notifications import (  # noqa: F401
+        NotificationOutbox,
+        NotificationPreference,
+        NotificationTemplate,
+    )
     from models.cart import CartItem  # noqa: F401
     from models.extras import (
         Address,
@@ -985,3 +1012,7 @@ def init_db_and_seed() -> None:
         for rev in sample_reviews:
             db.session.add(rev)
         db.session.commit()
+
+    from services.notification_service import seed_default_notification_templates
+
+    seed_default_notification_templates()

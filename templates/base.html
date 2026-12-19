@@ -131,6 +131,11 @@
                 <p style="margin:8px 0;">Loading alerts...</p>
                 {% endif %}
               </div>
+              {% if current_user %}
+              <div style="border-top:1px solid var(--border); padding-top:8px; margin-top:6px; text-align:center;">
+                <a href="{{ url_for('features.notifications_page') }}" style="font-size:0.82rem; font-weight:700; color:var(--coral);">Notification Centre &amp; Preferences &rarr;</a>
+              </div>
+              {% endif %}
             </div>
           </div>
 
@@ -153,6 +158,7 @@
                 </div>
               </div>
               <a href="{{ url_for('features.account_page') }}" class="account-dropdown__link">My Account &amp; Addresses</a>
+              <a href="{{ url_for('features.notifications_page') }}" class="account-dropdown__link">Notifications &amp; Preferences</a>
               <a href="{{ url_for('orders.orders_page') }}" class="account-dropdown__link">My Orders</a>
               <a href="{{ url_for('features.gift_cards_page') }}" class="account-dropdown__link">Gift Cards</a>
               {% if current_user.role == 'admin' %}

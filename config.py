@@ -78,6 +78,16 @@ class Config:
     OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "30"))
     OTP_MAX_RESENDS_PER_WINDOW = int(os.getenv("OTP_MAX_RESENDS_PER_WINDOW", "5"))
 
+    # Email Notification Configuration (Provider-independent; never claimed delivered if logged locally)
+    EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "development").strip().lower()
+    SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+    SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
+    SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").strip().lower() in ("1", "true", "yes")
+    EMAIL_FROM_ADDRESS = os.getenv("EMAIL_FROM_ADDRESS", "no-reply@velora.local").strip()
+    EMAIL_FROM_NAME = os.getenv("EMAIL_FROM_NAME", "VELORA Commerce").strip()
+
     # Razorpay Payment Gateway Configuration (Base Currency: INR)
     PAYMENT_MODE = os.getenv("PAYMENT_MODE", "development").strip().lower()
     RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()

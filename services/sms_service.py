@@ -308,6 +308,13 @@ def send_transactional_sms(
         db.session.add(log)
 
     if commit:
+        db.session.flush()
+        try:
+            from services.notification_service import sync_sms_log_to_outbox
+
+            sync_sms_log_to_outbox(log)
+        except Exception:
+            pass
         db.session.commit()
     else:
         db.session.flush()
@@ -363,6 +370,12 @@ def retry_failed_sms_log(log_id: int) -> dict:
     log.error_message = None if status == "gateway_accepted" else detail
     log.retry_count = int(log.retry_count or 0) + 1 + extra_retries
     log.updated_at = datetime.now(timezone.utc)
+    try:
+        from services.notification_service import sync_sms_log_to_outbox
+
+        sync_sms_log_to_outbox(log)
+    except Exception:
+        pass
     db.session.commit()
     return log.to_dict()
 
@@ -429,6 +442,7 @@ def process_msg91_dlr_payload(payload) -> dict:
         raise ValueError("Invalid DLR webhook payload format.")
 
     updated_ids: list[int] = []
+    duplicate_count = 0
     unmatched = 0
     now = datetime.now(timezone.utc)
     rank = {"dev_simulated": 0, "gateway_accepted": 1, "sent": 2, "failed": 3, "delivered": 4}
@@ -480,6 +494,16 @@ def process_msg91_dlr_payload(payload) -> dict:
 
         mapped_status, detail = _map_msg91_dlr_status(raw_status, raw_desc)
 
+        # Suppress duplicate identical DLR callback replays without mutating terminal records
+        if log_row.dlr_payload and log_row.status == mapped_status:
+            try:
+                prev_dlr = json.loads(log_row.dlr_payload)
+                if prev_dlr.get("status") == raw_status and prev_dlr.get("desc") == raw_desc:
+                    duplicate_count += 1
+                    continue
+            except Exception:
+                pass
+
         # Preserve terminal 'delivered' status against delayed/reordered 'sent' callbacks
         cur_rank = rank.get(log_row.status, 0)
         new_rank = rank.get(mapped_status, 1)
@@ -505,6 +529,12 @@ def process_msg91_dlr_payload(payload) -> dict:
         log_row.dlr_payload = json.dumps(sanitized_entry)
         log_row.updated_at = now
         updated_ids.append(log_row.id)
+        try:
+            from services.notification_service import sync_sms_log_to_outbox
+
+            sync_sms_log_to_outbox(log_row)
+        except Exception:
+            pass
 
         current_app.logger.info(
             "MSG91 DLR processed log_id=%d status=%s mobile=%s",
@@ -514,4 +544,9 @@ def process_msg91_dlr_payload(payload) -> dict:
         )
 
     db.session.commit()
-    return {"updated_count": len(updated_ids), "updated_log_ids": updated_ids, "unmatched_count": unmatched}
+    return {
+        "updated_count": len(updated_ids),
+        "updated_log_ids": updated_ids,
+        "unmatched_count": unmatched,
+        "duplicate_count": duplicate_count,
+    }

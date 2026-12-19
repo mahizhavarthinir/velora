@@ -1,0 +1,312 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Communication Centre — VELORA Admin{% endblock %}
+{% block page_heading %}Customer Notifications &amp; Outbox Dashboard{% endblock %}
+
+{% block admin_content %}
+<div id="commReadinessPanel" style="background:var(--peach-soft); border:1px solid var(--peach); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:18px; font-size:0.85rem;">
+  Loading MSG91 &amp; Email provider configuration status...
+</div>
+
+<div id="commSummaryRow" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:12px; margin-bottom:20px;"></div>
+
+<div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+  <input type="text" id="commSearchInput" class="input" placeholder="Customer name, masked email/mobile, order..." style="max-width:260px;">
+  <select id="commChannelFilter" class="select" style="width:155px;">
+    <option value="all">All Channels</option>
+    <option value="in_app">In-App</option>
+    <option value="email">Email</option>
+    <option value="sms">SMS (MSG91)</option>
+  </select>
+  <select id="commStatusFilter" class="select" style="width:195px;">
+    <option value="all">All Statuses</option>
+    <option value="in_app_created">In-App Created</option>
+    <option value="delivered">Delivered (Confirmed)</option>
+    <option value="sent">Sent (Submitted)</option>
+    <option value="gateway_accepted">Gateway Accepted</option>
+    <option value="logged_dev">Logged (Dev Mode)</option>
+    <option value="provider_unavailable">Provider Unavailable</option>
+    <option value="skipped_opt_out">Skipped (Opt-Out)</option>
+    <option value="failed">Failed</option>
+  </select>
+  <select id="commCategoryFilter" class="select" style="width:165px;">
+    <option value="all">All Categories</option>
+    <option value="order">Orders</option>
+    <option value="payment">Payments</option>
+    <option value="return">Returns</option>
+    <option value="refund">Refunds</option>
+    <option value="account">Account</option>
+    <option value="promo">Promotional</option>
+  </select>
+</div>
+
+<div class="table-card" style="margin-bottom:24px;">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Customer / Recipient</th>
+          <th>Event &amp; Channel</th>
+          <th>Status &amp; Retries</th>
+          <th>Provider Response / Failure</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="adminOutboxBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading notification outbox...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:20px;">
+  <div class="table-card">
+    <div style="padding:16px 20px; border-bottom:1px solid var(--border);">
+      <h2 style="font-size:1.1rem; font-weight:800; margin:0;">Notification Templates (Versioned)</h2>
+    </div>
+    <div class="table-wrap" style="max-height:360px; overflow-y:auto;">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Event</th>
+            <th>Version</th>
+            <th>Subject / Title</th>
+            <th>Edit</th>
+          </tr>
+        </thead>
+        <tbody id="adminTemplatesBody">
+          <tr><td colspan="4" style="color:var(--muted);">Loading templates...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="table-card">
+    <div style="padding:16px 20px; border-bottom:1px solid var(--border);">
+      <h2 style="font-size:1.1rem; font-weight:800; margin:0;">Customer Consent Overview (Masked)</h2>
+    </div>
+    <div class="table-wrap" style="max-height:360px; overflow-y:auto;">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Customer</th>
+            <th>Transactional SMS</th>
+            <th>Promo Offers</th>
+          </tr>
+        </thead>
+        <tbody id="adminConsentBody">
+          <tr><td colspan="3" style="color:var(--muted);">Loading consent overview...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Template Editor Modal -->
+<div class="modal-backdrop" id="tplModal" aria-hidden="true">
+  <div class="modal-dialog" style="max-width:600px;">
+    <div class="modal-header">
+      <h3 id="tplModalTitle" style="font-size:1.15rem;">Edit Notification Template</h3>
+      <button type="button" class="icon-btn" id="closeTplModal">&times;</button>
+    </div>
+    <form id="tplEditForm">
+      <input type="hidden" id="tplEventType">
+      <div class="form-group">
+        <label class="form-label" for="tplTitle">In-App Title Template</label>
+        <input type="text" id="tplTitle" class="input" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="tplInApp">In-App Body Template</label>
+        <textarea id="tplInApp" class="input" rows="2" required></textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="tplEmailSubject">Email Subject Template</label>
+        <input type="text" id="tplEmailSubject" class="input" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="tplEmailBody">Email Body Template</label>
+        <textarea id="tplEmailBody" class="input" rows="3" required></textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="tplSms">SMS Template</label>
+        <input type="text" id="tplSms" class="input">
+      </div>
+      <button type="submit" class="btn btn--primary btn--full">Save Template Revision</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const esc = window.VeloraUI.escapeHtml;
+  const outboxBody = document.getElementById("adminOutboxBody");
+  const readinessEl = document.getElementById("commReadinessPanel");
+  const summaryEl = document.getElementById("commSummaryRow");
+  const tplBody = document.getElementById("adminTemplatesBody");
+  const consentBody = document.getElementById("adminConsentBody");
+
+  function statusPill(st) {
+    if (st === "delivered" || st === "in_app_created") return "pill--success";
+    if (st === "failed" || st === "provider_unavailable") return "pill--oos";
+    if (st === "sent" || st === "gateway_accepted") return "pill--new";
+    return "pill--flash";
+  }
+
+  async function loadDashboard() {
+    const q = new URLSearchParams();
+    const s = document.getElementById("commSearchInput").value.trim();
+    const ch = document.getElementById("commChannelFilter").value;
+    const st = document.getElementById("commStatusFilter").value;
+    const cat = document.getElementById("commCategoryFilter").value;
+    if (s) q.set("search", s);
+    if (ch !== "all") q.set("channel", ch);
+    if (st !== "all") q.set("status", st);
+    if (cat !== "all") q.set("category", cat);
+
+    const res = await fetch(`/api/admin/notifications?${q.toString()}`);
+    const data = await res.json();
+    const m = data.msg91_readiness || {};
+    const e = data.email_readiness || {};
+    readinessEl.innerHTML = `
+      <div><strong>Channels:</strong>
+        MSG91 Provider=<code>${esc(m.provider || "development")}</code> (Auth: <strong>${m.auth_key_configured ? "Yes" : "No"}</strong>, PE ID: <strong>${m.pe_id_configured ? "Yes" : "No"}</strong>) &middot;
+        Email Provider=<code>${esc(e.provider || "development")}</code> (SMTP Configured: <strong>${e.smtp_configured ? "Yes" : "No"}</strong>)
+      </div>
+      <div style="margin-top:4px; color:var(--muted);">
+        Unconfigured email/MSG91 requests are recorded honestly as <code>logged_dev</code> or <code>provider_unavailable</code>, never marked delivered.
+      </div>
+    `;
+
+    const sum = data.summary || {};
+    summaryEl.innerHTML = [
+      ["Total", sum.total || 0],
+      ["Delivered", sum.delivered || 0],
+      ["Sent / Accepted", (sum.sent || 0) + (sum.gateway_accepted || 0)],
+      ["In-App", sum.in_app_created || 0],
+      ["Failed / Unavailable", (sum.failed || 0) + (sum.provider_unavailable || 0)],
+      ["Opt-Out Skipped", sum.skipped_opt_out || 0],
+    ].map(([lbl, val]) => `
+      <div class="card-panel" style="padding:12px;">
+        <div style="font-size:0.74rem; font-weight:700; color:var(--muted); text-transform:uppercase;">${esc(lbl)}</div>
+        <div style="font-family:Manrope,sans-serif; font-size:1.5rem; font-weight:800; color:var(--charcoal);">${val}</div>
+      </div>
+    `).join("");
+
+    const rows = data.outbox || [];
+    outboxBody.innerHTML = rows.length ? rows.map((r) => `
+      <tr>
+        <td style="white-space:nowrap; font-size:0.78rem; color:var(--muted);">${r.created_at ? new Date(r.created_at).toLocaleString() : ""}</td>
+        <td>
+          <strong>${esc(r.customer_name || ("User #" + r.user_id))}</strong>
+          <div style="font-size:0.78rem; color:var(--muted);">${esc(r.recipient_masked || "-")}</div>
+        </td>
+        <td>
+          <span class="pill pill--new">${esc(r.channel.toUpperCase())}</span>
+          <div style="font-size:0.8rem; font-weight:600; margin-top:4px;">${esc(r.event_type)} (v${r.template_version})</div>
+        </td>
+        <td>
+          <span class="pill ${statusPill(r.status)}">${esc(r.status)}</span>
+          <div style="font-size:0.75rem; color:var(--muted); margin-top:4px;">Retries: ${r.retry_count}/${r.max_retries}</div>
+        </td>
+        <td style="font-size:0.78rem; max-width:260px;">
+          ${r.provider_message_id ? `<div>Ref: <code>${esc(r.provider_message_id)}</code></div>` : ""}
+          ${r.provider_response ? `<div style="color:var(--muted);">${esc(r.provider_response)}</div>` : ""}
+          ${r.failure_reason ? `<div style="color:var(--danger);">${esc(r.failure_reason)}</div>` : ""}
+        </td>
+        <td>
+          ${["failed", "provider_unavailable", "logged_dev", "queued"].includes(r.status) && r.retry_count < r.max_retries
+            ? `<button type="button" class="btn btn--outline btn--sm js-retry-outbox" data-id="${r.id}">Retry</button>`
+            : `<span style="color:var(--muted); font-size:0.78rem;">&mdash;</span>`}
+        </td>
+      </tr>
+    `).join("") : `<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--muted);">No notifications match filters.</td></tr>`;
+
+    const consents = data.consent_overview || [];
+    consentBody.innerHTML = consents.length ? consents.map((c) => `
+      <tr>
+        <td>
+          <strong>${esc(c.name)}</strong>
+          <div style="font-size:0.75rem; color:var(--muted);">${esc(c.email_masked)} ${c.mobile_masked ? "&middot; " + esc(c.mobile_masked) : ""}</div>
+        </td>
+        <td><span class="pill ${c.sms_transactional_opt_in ? "pill--success" : "pill--oos"}">${c.sms_transactional_opt_in ? "Opted In" : "No"}</span></td>
+        <td><span class="pill ${c.promotional_messages_opt_in ? "pill--flash" : "pill--oos"}">${c.promotional_messages_opt_in ? "Promo Yes" : "Opted Out"}</span></td>
+      </tr>
+    `).join("") : `<tr><td colspan="3" style="color:var(--muted);">No customers found.</td></tr>`;
+  }
+
+  let templatesCache = [];
+  async function loadTemplates() {
+    const res = await fetch("/api/admin/notification-templates");
+    const data = await res.json();
+    templatesCache = data.templates || [];
+    tplBody.innerHTML = templatesCache.map((t) => `
+      <tr>
+        <td><strong>${esc(t.event_type)}</strong><div style="font-size:0.72rem; color:var(--muted);">${esc(t.category)}</div></td>
+        <td>v${t.version}</td>
+        <td style="font-size:0.8rem;">${esc(t.title_template)}</td>
+        <td><button type="button" class="btn btn--outline btn--sm js-edit-tpl" data-event="${esc(t.event_type)}">Edit</button></td>
+      </tr>
+    `).join("");
+  }
+
+  outboxBody.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".js-retry-outbox");
+    if (!btn) return;
+    btn.disabled = true;
+    const res = await fetch(`/api/admin/notifications/${btn.dataset.id}/retry`, { method: "POST" });
+    const data = await res.json();
+    window.VeloraUI.toast(res.ok ? (data.message || "Retried") : (data.error || "Retry blocked"), res.ok ? "success" : "error");
+    loadDashboard();
+  });
+
+  const tplModal = document.getElementById("tplModal");
+  tplBody.addEventListener("click", (e) => {
+    const btn = e.target.closest(".js-edit-tpl");
+    if (!btn) return;
+    const tpl = templatesCache.find((x) => x.event_type === btn.dataset.event);
+    if (!tpl) return;
+    document.getElementById("tplEventType").value = tpl.event_type;
+    document.getElementById("tplModalTitle").textContent = `Edit Template: ${tpl.event_type} (v${tpl.version})`;
+    document.getElementById("tplTitle").value = tpl.title_template;
+    document.getElementById("tplInApp").value = tpl.in_app_template;
+    document.getElementById("tplEmailSubject").value = tpl.email_subject_template;
+    document.getElementById("tplEmailBody").value = tpl.email_body_template;
+    document.getElementById("tplSms").value = tpl.sms_template || "";
+    tplModal.classList.add("is-open");
+  });
+  document.getElementById("closeTplModal")?.addEventListener("click", () => tplModal.classList.remove("is-open"));
+  document.getElementById("tplEditForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/admin/notification-templates", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event_type: document.getElementById("tplEventType").value,
+        title_template: document.getElementById("tplTitle").value,
+        in_app_template: document.getElementById("tplInApp").value,
+        email_subject_template: document.getElementById("tplEmailSubject").value,
+        email_body_template: document.getElementById("tplEmailBody").value,
+        sms_template: document.getElementById("tplSms").value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      window.VeloraUI.toast(data.error || "Update failed", "error");
+      return;
+    }
+    tplModal.classList.remove("is-open");
+    window.VeloraUI.toast(data.message || "Template updated", "success");
+    loadTemplates();
+  });
+
+  ["commSearchInput", "commChannelFilter", "commStatusFilter", "commCategoryFilter"].forEach((id) => {
+    document.getElementById(id)?.addEventListener(id === "commSearchInput" ? "input" : "change", loadDashboard);
+  });
+
+  loadDashboard();
+  loadTemplates();
+});
+</script>
+{% endblock %}

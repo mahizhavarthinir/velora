@@ -291,6 +291,22 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
     db.session.add(tx)
     db.session.commit()
 
+    from services.notification_service import dispatch_notification_event
+
+    dispatch_notification_event(
+        user_id=user_id,
+        event_type="payment_pending",
+        category="payment",
+        order_id=order.id,
+        context={
+            "order_number": order.order_number,
+            "amount": f"₹{float(snap['total_amount']):,.0f}",
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"rzp_pend:{order.id}",
+    )
+
     return {
         "key_id": current_app.config["RAZORPAY_KEY_ID"],
         "razorpay_order_id": rzp_order_id,
@@ -403,6 +419,22 @@ def record_razorpay_failure_or_cancel(
         changed_by_user_id=user_id,
     )
     db.session.commit()
+    from services.notification_service import dispatch_notification_event
+
+    dispatch_notification_event(
+        user_id=tx.order.user_id,
+        event_type="payment_failed",
+        category="payment",
+        order_id=tx.order_id,
+        context={
+            "order_number": tx.order.order_number,
+            "amount": f"₹{float(tx.order.total_amount):,.0f}",
+            "note": tx.failure_reason or "Payment cancelled or failed",
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ord:{tx.order_id}:payment_failed:{tx.id}",
+    )
     if not cancelled:
         notify_order_sms_event(tx.order, "payment_failed", extra_note=tx.failure_reason or "")
     return {"status": tx.status, "order": tx.order.to_dict()}
@@ -471,6 +503,22 @@ def reconcile_razorpay_transaction(tx_id: int) -> dict:
         tx.order.payment_status = "Failed"
         db.session.commit()
         if not was_failed:
+            from services.notification_service import dispatch_notification_event
+
+            dispatch_notification_event(
+                user_id=tx.order.user_id,
+                event_type="payment_failed",
+                category="payment",
+                order_id=tx.order_id,
+                context={
+                    "order_number": tx.order.order_number,
+                    "amount": f"₹{float(tx.order.total_amount):,.0f}",
+                    "note": tx.failure_reason or "Gateway payment failure",
+                },
+                link="/orders",
+                channels=("in_app", "email"),
+                idempotency_key=f"ord:{tx.order_id}:payment_failed:{tx.id}",
+            )
             notify_order_sms_event(tx.order, "payment_failed", extra_note=tx.failure_reason or "")
         return {"reconciled": True, "status": tx.status, "transaction": tx.to_dict(), "order": tx.order.to_dict()}
 
@@ -551,6 +599,22 @@ def process_razorpay_webhook_event(event_id: str, payload: dict) -> dict:
             tx.order.payment_status = "Failed"
         db.session.commit()
         if not was_failed and tx.status == "failed":
+            from services.notification_service import dispatch_notification_event
+
+            dispatch_notification_event(
+                user_id=tx.order.user_id,
+                event_type="payment_failed",
+                category="payment",
+                order_id=tx.order_id,
+                context={
+                    "order_number": tx.order.order_number,
+                    "amount": f"₹{float(tx.order.total_amount):,.0f}",
+                    "note": tx.failure_reason or "Payment failed at gateway",
+                },
+                link="/orders",
+                channels=("in_app", "email"),
+                idempotency_key=f"ord:{tx.order_id}:payment_failed:{tx.id}",
+            )
             notify_order_sms_event(tx.order, "payment_failed", extra_note=tx.failure_reason or "")
 
     elif event_type in ("refund.created", "refund.processed", "refund.failed"):
@@ -628,6 +692,23 @@ def process_razorpay_webhook_event(event_id: str, payload: dict) -> dict:
             tx.order.payment_status = "Refunded" if full_refund else "Partially Refunded"
             db.session.commit()
             if not was_refunded and not already_counted:
+                from services.notification_service import dispatch_notification_event
+
+                dispatch_notification_event(
+                    user_id=tx.order.user_id,
+                    event_type="refund_processed",
+                    category="refund",
+                    order_id=tx.order_id,
+                    context={
+                        "order_number": tx.order.order_number,
+                        "amount": f"Rs.{float(ref_rupees):,.2f}",
+                        "refund_mode": "razorpay",
+                        "ref_code": tx.refund_id or "RAZORPAY",
+                    },
+                    link="/orders",
+                    channels=("in_app", "email"),
+                    idempotency_key=f"rf_wh:{tx.id}:{tx.refund_id or ref_id}",
+                )
                 notify_order_sms_event(
                     tx.order,
                     "refund_update",

@@ -882,15 +882,52 @@ def api_partner_update_delivery_status(order_id: int):
         note=f"[{outcome}] {note}",
         changed_by_user_id=user.id,
     )
-    db.session.add(
-        Notification(
-            user_id=order.user_id,
-            title=f"Delivery Update ({order.order_number})",
-            message=f"Status: {outcome}" + (f" — {failure_reason}" if failure_reason else ""),
-            link="/orders",
-        )
-    )
     db.session.commit()
+
+    from services.notification_service import dispatch_notification_event
+
+    if outcome == "Out for Delivery":
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type="out_for_delivery",
+            category="order",
+            order_id=order.id,
+            context={
+                "order_number": order.order_number,
+                "delivery_slot": order.delivery_slot or "Today",
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"ord:{order.id}:out_for_delivery",
+        )
+        notify_order_sms_event(order, "out_for_delivery")
+    elif outcome == "Delivered":
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type="order_delivered",
+            category="order",
+            order_id=order.id,
+            context={"order_number": order.order_number},
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"ord:{order.id}:order_delivered",
+        )
+        notify_order_sms_event(order, "order_delivered")
+    else:
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type=f"delivery_attempt_{attempt_num}",
+            category="order",
+            order_id=order.id,
+            context={
+                "title": f"Delivery Update ({order.order_number})",
+                "message": f"Status: {outcome}" + (f" — {failure_reason}" if failure_reason else ""),
+                "order_number": order.order_number,
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"ord:{order.id}:attempt:{attempt_num}:{outcome}",
+        )
 
     record_audit_log(
         action="partner_delivery_status_updated",
@@ -899,11 +936,6 @@ def api_partner_update_delivery_status(order_id: int):
         details=f"order={order.order_number} outcome={outcome} attempt={attempt_num}",
         actor_user=user,
     )
-
-    if outcome == "Out for Delivery":
-        notify_order_sms_event(order, "out_for_delivery")
-    elif outcome == "Delivered":
-        notify_order_sms_event(order, "order_delivered")
 
     return jsonify(
         {

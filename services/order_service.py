@@ -544,14 +544,40 @@ def finalize_verified_order_payment(
         note=f"Payment verified via {order.payment_method}",
         changed_by_user_id=order.user_id,
     )
-
-    _notify(
-        order.user_id,
-        f"Order {order.order_number} Confirmed!",
-        f"Verified payment of ₹{float(order.total_amount):,.0f} received. You earned +{order.loyalty_points_earned} loyalty points.",
-        "/orders",
-    )
     db.session.commit()
+
+    from services.notification_service import dispatch_notification_event
+
+    amt_str = f"₹{float(order.total_amount):,.0f}"
+    dispatch_notification_event(
+        user_id=order.user_id,
+        event_type="order_confirmed",
+        category="order",
+        order_id=order.id,
+        context={
+            "order_number": order.order_number,
+            "amount": amt_str,
+            "estimated_delivery": order.estimated_delivery or "2-4 business days",
+            "loyalty_points": order.loyalty_points_earned,
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ord:{order.id}:order_confirmed",
+    )
+    dispatch_notification_event(
+        user_id=order.user_id,
+        event_type="payment_confirmed",
+        category="payment",
+        order_id=order.id,
+        context={
+            "order_number": order.order_number,
+            "amount": amt_str,
+            "payment_method": order.payment_method,
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ord:{order.id}:payment_confirmed",
+    )
 
     notify_order_sms_event(order, "order_confirmed")
     notify_order_sms_event(order, "payment_confirmed")
@@ -682,17 +708,42 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
             signature_verified=False,
         )
         db.session.add(demo_tx)
-
-        _notify(
-            user_id,
-            f"Order {order.order_number} Confirmed!",
-            f"Your order (₹{float(snap['total_amount']):,.0f}) is placed. You earned +{snap['points_earned']} loyalty points.",
-            "/orders",
-        )
         db.session.commit()
     except OrderError:
         db.session.rollback()
         raise
+
+    from services.notification_service import dispatch_notification_event
+
+    amt_str = f"₹{float(snap['total_amount']):,.0f}"
+    dispatch_notification_event(
+        user_id=user_id,
+        event_type="order_confirmed",
+        category="order",
+        order_id=order.id,
+        context={
+            "order_number": order.order_number,
+            "amount": amt_str,
+            "estimated_delivery": order.estimated_delivery or "2-4 business days",
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ord:{order.id}:order_confirmed",
+    )
+    dispatch_notification_event(
+        user_id=user_id,
+        event_type="payment_confirmed",
+        category="payment",
+        order_id=order.id,
+        context={
+            "order_number": order.order_number,
+            "amount": amt_str,
+            "payment_method": payment_method,
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ord:{order.id}:payment_confirmed",
+    )
 
     notify_order_sms_event(order, "order_confirmed")
     notify_order_sms_event(order, "payment_confirmed")
@@ -791,12 +842,6 @@ def update_order_status(
         note=note or (order.cancellation_reason if new_status == "Cancelled" else f"Order status updated to {new_status}"),
         changed_by_user_id=actor_user_id,
     )
-    _notify(
-        order.user_id,
-        f"Order {order.order_number} Updated",
-        f"Your order status is now {new_status}.",
-        "/orders",
-    )
     db.session.commit()
 
     status_event_map = {
@@ -808,9 +853,42 @@ def update_order_status(
         "Cancelled": "order_cancelled",
     }
     evt = status_event_map.get(new_status)
+    from services.notification_service import dispatch_notification_event
+
+    note_txt = f"Reason: {order.cancellation_reason}." if new_status == "Cancelled" and order.cancellation_reason else (note or "")
     if evt:
-        note = f"Reason: {order.cancellation_reason}." if new_status == "Cancelled" and order.cancellation_reason else ""
-        notify_order_sms_event(order, evt, extra_note=note)
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type=evt,
+            category="order",
+            order_id=order.id,
+            context={
+                "order_number": order.order_number,
+                "amount": f"₹{float(order.total_amount):,.0f}",
+                "estimated_delivery": order.estimated_delivery or "2-4 business days",
+                "delivery_slot": order.delivery_slot or "Standard window",
+                "note": note_txt,
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"ord:{order.id}:{evt}",
+        )
+        notify_order_sms_event(order, evt, extra_note=note_txt)
+    else:
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type=f"order_status_{new_status.lower().replace(' ', '_')}",
+            category="order",
+            order_id=order.id,
+            context={
+                "title": f"Order {order.order_number} Updated",
+                "message": f"Your order status is now {new_status}.",
+                "order_number": order.order_number,
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"ord:{order.id}:status:{new_status}",
+        )
     return order
 
 

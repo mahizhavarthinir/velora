@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% block title %}Notification Centre &amp; Preferences — VELORA{% endblock %}
+
+{% block content %}
+<section class="page-hero">
+  <div class="container">
+    <span class="section__eyebrow">Communication Hub</span>
+    <h1 class="page-hero__title">Notification Centre</h1>
+    <p class="page-hero__subtitle">Track real-time order, payment, cancellation, return, and refund updates, and manage your communication preferences.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:24px; align-items:start;">
+      <!-- Notifications History -->
+      <div class="card-panel" style="grid-column:span 2 / auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+          <div>
+            <h2 style="font-size:1.25rem; font-weight:800; margin:0;">
+              Your Alerts <span class="pill pill--flash" id="centreUnreadPill">{{ unread_count }} Unread</span>
+            </h2>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="centreCatFilter" class="select" style="min-width:150px;">
+              <option value="all">All Categories</option>
+              <option value="order">Orders &amp; Delivery</option>
+              <option value="payment">Payments</option>
+              <option value="return">Returns</option>
+              <option value="refund">Refunds</option>
+              <option value="account">Account &amp; Security</option>
+            </select>
+            <button type="button" id="centreMarkAllBtn" class="btn btn--outline btn--sm">Mark All Read</button>
+          </div>
+        </div>
+
+        <div id="centreNotifList" style="display:flex; flex-direction:column; gap:10px;">
+          {% if notifications_list %}
+            {% for n in notifications_list %}
+            <div class="js-centre-notif" data-id="{{ n.id }}" style="padding:14px; border:1px solid var(--border); border-radius:var(--radius-sm); background:{% if not n.is_read %}var(--peach-soft){% else %}#FFFFFF{% endif %}; display:flex; justify-content:space-between; gap:12px; align-items:flex-start; flex-wrap:wrap;">
+              <div style="flex:1; min-width:220px;">
+                <div style="display:flex; gap:8px; align-items:center; margin-bottom:4px;">
+                  <span class="pill pill--new" style="font-size:0.7rem;">{{ (n.category or 'general')|upper }}</span>
+                  <span style="font-size:0.76rem; color:var(--muted);">{{ n.created_at.strftime('%d %b %Y, %H:%M UTC') if n.created_at else '' }}</span>
+                </div>
+                <strong style="display:block; color:var(--charcoal); font-size:0.96rem;">{{ n.title }}</strong>
+                <p style="margin:4px 0 0; font-size:0.86rem; color:var(--muted);">{{ n.message }}</p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                {% if not n.is_read %}
+                <button type="button" class="btn btn--outline btn--sm js-mark-one-read" data-id="{{ n.id }}">Mark Read</button>
+                {% endif %}
+                <a href="{{ n.link or '/orders' }}" class="btn btn--primary btn--sm js-open-notif-link" data-id="{{ n.id }}">Open</a>
+              </div>
+            </div>
+            {% endfor %}
+          {% else %}
+            <p style="color:var(--muted); margin:0;">No notifications yet. Order, payment, return, and security alerts will appear here.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- Customer Communication Preferences -->
+      <div class="card-panel">
+        <h2 style="font-size:1.2rem; font-weight:800; margin-bottom:8px;">Communication Preferences</h2>
+        <p style="font-size:0.83rem; color:var(--muted); margin-bottom:16px;">
+          Essential account security alerts always stay active. Transactional alerts and promotional offers are managed separately.
+        </p>
+
+        <form id="notifPrefsForm" style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Transactional Alerts</div>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefOrderDelivery" {% if preferences.order_delivery_updates %}checked{% endif %}>
+            <span>Order &amp; delivery updates</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefPaymentUpdates" {% if preferences.payment_updates %}checked{% endif %}>
+            <span>Payment confirmations &amp; failure alerts</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefReturnsRefunds" {% if preferences.returns_refunds %}checked{% endif %}>
+            <span>Returns, inspections &amp; refund updates</span>
+          </label>
+
+          <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;">
+          <div style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Channels</div>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefInApp" {% if preferences.in_app_enabled %}checked{% endif %}>
+            <span>In-app notifications</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefEmail" {% if preferences.email_enabled %}checked{% endif %}>
+            <span>Email transactional notifications</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefSmsTx" {% if preferences.sms_transactional_enabled %}checked{% endif %}>
+            <span>Transactional SMS notifications (requires verified mobile)</span>
+          </label>
+
+          <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;">
+          <div style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Promotional Offers (Separate Consent)</div>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.88rem; cursor:pointer;">
+            <input type="checkbox" id="prefPromo" {% if preferences.promotional_messages %}checked{% endif %}>
+            <span>Receive promotional offers &amp; seasonal campaigns</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.84rem; margin-left:18px; color:var(--muted); cursor:pointer;">
+            <input type="checkbox" id="prefPromoEmail" {% if preferences.promotional_email_opt_in %}checked{% endif %}>
+            <span>Promotional Emails</span>
+          </label>
+          <label style="display:flex; gap:8px; align-items:center; font-size:0.84rem; margin-left:18px; color:var(--muted); cursor:pointer;">
+            <input type="checkbox" id="prefPromoSms" {% if preferences.promotional_sms_opt_in %}checked{% endif %}>
+            <span>Promotional SMS (DLT promo opt-in)</span>
+          </label>
+
+          <div id="notifPrefsStatus" style="font-size:0.82rem;"></div>
+          <button type="submit" class="btn btn--primary btn--full">Save Preferences</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const listEl = document.getElementById("centreNotifList");
+  const catFilter = document.getElementById("centreCatFilter");
+  const unreadPill = document.getElementById("centreUnreadPill");
+  const badge = document.getElementById("notifBadge");
+
+  function syncBadges(unread) {
+    if (unreadPill) unreadPill.textContent = `${unread} Unread`;
+    if (badge) {
+      badge.textContent = String(unread);
+      badge.classList.toggle("is-empty", unread <= 0);
+    }
+  }
+
+  async function reloadList() {
+    const cat = catFilter.value || "all";
+    const res = await fetch(`/api/notifications?category=${encodeURIComponent(cat)}&limit=80`);
+    const data = await res.json();
+    syncBadges(data.unread_count || 0);
+    const list = data.notifications || [];
+    if (!list.length) {
+      listEl.innerHTML = `<p style="color:var(--muted); margin:0;">No notifications matching this category.</p>`;
+      return;
+    }
+    listEl.innerHTML = list.map((n) => `
+      <div class="js-centre-notif" data-id="${n.id}" style="padding:14px; border:1px solid var(--border); border-radius:var(--radius-sm); background:${n.is_read ? "#FFFFFF" : "var(--peach-soft)"}; display:flex; justify-content:space-between; gap:12px; align-items:flex-start; flex-wrap:wrap;">
+        <div style="flex:1; min-width:220px;">
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:4px;">
+            <span class="pill pill--new" style="font-size:0.7rem;">${window.VeloraUI.escapeHtml((n.category || "general").toUpperCase())}</span>
+            <span style="font-size:0.76rem; color:var(--muted);">${n.created_at ? new Date(n.created_at).toLocaleString() : ""}</span>
+          </div>
+          <strong style="display:block; color:var(--charcoal); font-size:0.96rem;">${window.VeloraUI.escapeHtml(n.title)}</strong>
+          <p style="margin:4px 0 0; font-size:0.86rem; color:var(--muted);">${window.VeloraUI.escapeHtml(n.message)}</p>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          ${n.is_read ? "" : `<button type="button" class="btn btn--outline btn--sm js-mark-one-read" data-id="${n.id}">Mark Read</button>`}
+          <a href="${window.VeloraUI.escapeHtml(n.link || "/orders")}" class="btn btn--primary btn--sm js-open-notif-link" data-id="${n.id}">Open</a>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  listEl.addEventListener("click", async (e) => {
+    const readBtn = e.target.closest(".js-mark-one-read");
+    if (readBtn) {
+      const res = await fetch(`/api/notifications/${readBtn.dataset.id}/read`, { method: "POST" });
+      if (res.ok) reloadList();
+      return;
+    }
+    const openLink = e.target.closest(".js-open-notif-link");
+    if (openLink) {
+      e.preventDefault();
+      await fetch(`/api/notifications/${openLink.dataset.id}/read`, { method: "POST" });
+      window.location.href = openLink.getAttribute("href") || "/orders";
+    }
+  });
+
+  document.getElementById("centreMarkAllBtn")?.addEventListener("click", async () => {
+    const res = await fetch("/api/notifications/read", { method: "POST" });
+    if (res.ok) {
+      window.VeloraUI.toast("All notifications marked as read.", "success");
+      reloadList();
+    }
+  });
+
+  catFilter?.addEventListener("change", reloadList);
+
+  const promoCb = document.getElementById("prefPromo");
+  const promoEmailCb = document.getElementById("prefPromoEmail");
+  const promoSmsCb = document.getElementById("prefPromoSms");
+  function syncPromoSubToggles() {
+    const enabled = Boolean(promoCb.checked);
+    promoEmailCb.disabled = !enabled;
+    promoSmsCb.disabled = !enabled;
+    if (!enabled) {
+      promoEmailCb.checked = false;
+      promoSmsCb.checked = false;
+    }
+  }
+  promoCb?.addEventListener("change", syncPromoSubToggles);
+  syncPromoSubToggles();
+
+  document.getElementById("notifPrefsForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("notifPrefsStatus");
+    statusEl.textContent = "";
+    const payload = {
+      order_delivery_updates: Boolean(document.getElementById("prefOrderDelivery").checked),
+      payment_updates: Boolean(document.getElementById("prefPaymentUpdates").checked),
+      returns_refunds: Boolean(document.getElementById("prefReturnsRefunds").checked),
+      in_app_enabled: Boolean(document.getElementById("prefInApp").checked),
+      email_enabled: Boolean(document.getElementById("prefEmail").checked),
+      sms_transactional_enabled: Boolean(document.getElementById("prefSmsTx").checked),
+      promotional_messages: Boolean(promoCb.checked),
+      promotional_email_opt_in: Boolean(promoEmailCb.checked),
+      promotional_sms_opt_in: Boolean(promoSmsCb.checked),
+    };
+    const res = await fetch("/api/notifications/preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      statusEl.innerHTML = `<span style="color:var(--danger);">${window.VeloraUI.escapeHtml(data.error || "Save failed.")}</span>`;
+      return;
+    }
+    statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">Communication preferences updated.</span>`;
+  });
+});
+</script>
+{% endblock %}

@@ -7,6 +7,7 @@ from flask import Blueprint, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
 from models.extras import AuditLog, CancellationRequest, Coupon, Notification, RETURN_STATUSES, ReturnPolicy, ReturnRequest, Review, SmsLog
+from models.notifications import NotificationOutbox, NotificationPreference, NotificationTemplate
 from models.operations import StoreTaxSetting
 from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction, RefundTransaction
 from models.product import Brand, Category, Product, ProductImage, ProductVariant
@@ -1036,3 +1037,183 @@ def api_admin_upload_image():
         actor_user=get_current_user(),
     )
     return jsonify({"image_url": f"/static/images/uploads/{unique_name}"}), 201
+
+
+# ----------------- Phase 10H Admin Communication Dashboard -----------------
+@admin_bp.route("/admin/notifications")
+@admin_required
+def admin_notifications_page():
+    return render_template("admin/notifications.html", active_tab="notifications")
+
+
+@admin_bp.route("/api/admin/notifications", methods=["GET"])
+@admin_required
+def api_admin_notifications():
+    from services.notification_service import get_email_readiness, mask_email
+    from services.sms_service import mask_mobile
+
+    channel = (request.args.get("channel") or "").strip().lower()
+    status = (request.args.get("status") or "").strip().lower()
+    event_type = (request.args.get("event_type") or request.args.get("type") or "").strip().lower()
+    category = (request.args.get("category") or "").strip().lower()
+    search = (request.args.get("search") or request.args.get("customer") or "").strip().lower()
+    user_id_raw = (request.args.get("user_id") or "").strip()
+
+    q = NotificationOutbox.query
+    if channel and channel != "all":
+        q = q.filter(NotificationOutbox.channel == channel)
+    if status and status != "all":
+        q = q.filter(NotificationOutbox.status == status)
+    if event_type and event_type != "all":
+        q = q.filter(NotificationOutbox.event_type == event_type)
+    if category and category != "all":
+        q = q.filter(NotificationOutbox.category == category)
+    if user_id_raw and user_id_raw.isdigit():
+        q = q.filter(NotificationOutbox.user_id == int(user_id_raw))
+
+    rows = q.order_by(NotificationOutbox.created_at.desc()).limit(250).all()
+    out = []
+    for r in rows:
+        d = r.to_dict(include_pii_summary=True)
+        if search:
+            hay = " ".join(
+                [
+                    d.get("customer_name", ""),
+                    d.get("recipient_masked", ""),
+                    d.get("event_type", ""),
+                    d.get("subject", ""),
+                    str(d.get("order_id") or ""),
+                ]
+            ).lower()
+            if search not in hay:
+                continue
+        out.append(d)
+
+    all_recent = NotificationOutbox.query.order_by(NotificationOutbox.created_at.desc()).limit(500).all()
+    summary = {
+        "total": len(all_recent),
+        "delivered": sum(1 for x in all_recent if x.status == "delivered"),
+        "sent": sum(1 for x in all_recent if x.status == "sent"),
+        "gateway_accepted": sum(1 for x in all_recent if x.status == "gateway_accepted"),
+        "in_app_created": sum(1 for x in all_recent if x.status == "in_app_created"),
+        "failed": sum(1 for x in all_recent if x.status == "failed"),
+        "provider_unavailable": sum(1 for x in all_recent if x.status == "provider_unavailable"),
+        "logged_dev": sum(1 for x in all_recent if x.status == "logged_dev"),
+        "skipped_opt_out": sum(1 for x in all_recent if x.status == "skipped_opt_out"),
+    }
+
+    provider = (current_app.config.get("SMS_PROVIDER") or "development").lower()
+    msg91_readiness = {
+        "provider": provider,
+        "auth_key_configured": bool(current_app.config.get("MSG91_AUTH_KEY")),
+        "pe_id_configured": bool(current_app.config.get("MSG91_DLT_PE_ID")),
+        "sender_id": current_app.config.get("MSG91_SENDER_ID", "VELORA"),
+        "webhook_secret_configured": bool(current_app.config.get("MSG91_WEBHOOK_SECRET")),
+        "templates_configured": {ev: bool(get_dlt_template_id(ev)) for ev in EVENT_DLT_CONFIG_MAP},
+    }
+    msg91_readiness["production_ready"] = (
+        provider == "msg91"
+        and msg91_readiness["auth_key_configured"]
+        and msg91_readiness["pe_id_configured"]
+        and msg91_readiness["webhook_secret_configured"]
+        and all(msg91_readiness["templates_configured"].values())
+    )
+
+    # Privacy-safe promotional consent overview (masked contact details)
+    customers = User.query.filter_by(role="customer").order_by(User.id.desc()).limit(100).all()
+    pref_map = {p.user_id: p for p in NotificationPreference.query.all()}
+    consents = []
+    for c in customers:
+        p = pref_map.get(c.id)
+        consents.append(
+            {
+                "user_id": c.id,
+                "name": c.name,
+                "email_masked": mask_email(c.email),
+                "mobile_masked": mask_mobile(c.mobile_number) if c.mobile_number else "",
+                "sms_transactional_opt_in": bool(p.sms_transactional_enabled) if p else bool(c.sms_opt_in),
+                "promotional_messages_opt_in": bool(p.promotional_messages) if p else False,
+                "promotional_sms_opt_in": bool(p.promotional_sms_opt_in) if p else False,
+                "promotional_email_opt_in": bool(p.promotional_email_opt_in) if p else False,
+            }
+        )
+
+    return jsonify(
+        {
+            "outbox": out,
+            "summary": summary,
+            "msg91_readiness": msg91_readiness,
+            "email_readiness": get_email_readiness(),
+            "consent_overview": consents,
+        }
+    ), 200
+
+
+@admin_bp.route("/api/admin/notifications/<int:outbox_id>/retry", methods=["POST"])
+@admin_required
+def api_admin_retry_notification(outbox_id: int):
+    from services.notification_service import retry_outbox_entry
+
+    row = db.session.get(NotificationOutbox, outbox_id)
+    if not row:
+        return jsonify({"error": "Notification outbox record not found."}), 404
+    if row.status in ("delivered", "in_app_created", "sent", "skipped_opt_out"):
+        return jsonify({"error": f"Notification #{row.id} in status '{row.status}' cannot be retried."}), 400
+    if int(row.retry_count or 0) >= int(row.max_retries or 3):
+        return jsonify({"error": f"Retry limit ({row.max_retries}) exhausted for notification #{row.id}."}), 409
+
+    try:
+        updated = retry_outbox_entry(outbox_id)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+
+    record_audit_log(
+        action="notification_retried",
+        target_type="notification_outbox",
+        target_id=updated.id,
+        details=f"channel={updated.channel} event={updated.event_type} status={updated.status} retries={updated.retry_count}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": f"Notification status after retry: {updated.status}.", "notification": updated.to_dict(include_pii_summary=True)}), 200
+
+
+@admin_bp.route("/api/admin/notification-templates", methods=["GET", "PUT"])
+@admin_required
+def api_admin_notification_templates():
+    if request.method == "GET":
+        rows = NotificationTemplate.query.order_by(NotificationTemplate.category.asc(), NotificationTemplate.event_type.asc()).all()
+        return jsonify({"templates": [t.to_dict() for t in rows]}), 200
+
+    data = request.get_json(silent=True) or {}
+    event_type = (data.get("event_type") or "").strip()[:60]
+    if not event_type:
+        return jsonify({"error": "event_type is required."}), 400
+    tpl = NotificationTemplate.query.filter_by(event_type=event_type).first()
+    if not tpl:
+        return jsonify({"error": f"Template '{event_type}' not found."}), 404
+
+    if "title_template" in data and (data["title_template"] or "").strip():
+        tpl.title_template = data["title_template"].strip()[:160]
+    if "in_app_template" in data and (data["in_app_template"] or "").strip():
+        tpl.in_app_template = data["in_app_template"].strip()[:300]
+    if "email_subject_template" in data and (data["email_subject_template"] or "").strip():
+        tpl.email_subject_template = data["email_subject_template"].strip()[:180]
+    if "email_body_template" in data and (data["email_body_template"] or "").strip():
+        tpl.email_body_template = data["email_body_template"].strip()
+    if "sms_template" in data:
+        tpl.sms_template = (data.get("sms_template") or "").strip()[:320] or None
+    if "dlt_template_id_override" in data:
+        tpl.dlt_template_id_override = (data.get("dlt_template_id_override") or "").strip()[:60] or None
+    if "is_active" in data:
+        tpl.is_active = bool(data["is_active"])
+    tpl.version = int(tpl.version or 1) + 1
+    db.session.commit()
+
+    record_audit_log(
+        action="notification_template_updated",
+        target_type="notification_template",
+        target_id=tpl.id,
+        details=f"event={tpl.event_type} v{tpl.version} active={tpl.is_active}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": f"Template '{tpl.event_type}' updated (v{tpl.version}).", "template": tpl.to_dict()}), 200

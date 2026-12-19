@@ -6,6 +6,7 @@ from models.extras import Notification, SmsLog
 from models.user import User
 from services.auth_service import get_current_user, login_required
 from services.cart_service import merge_guest_cart_to_user
+from services.notification_service import dispatch_notification_event
 from services.otp_service import OtpError, issue_otp, verify_otp
 from services.security_service import check_rate_limit, get_client_ip
 from services.sms_service import mask_mobile, normalize_indian_mobile
@@ -150,6 +151,16 @@ def api_verify_registration_otp():
     user.is_active = True
     db.session.commit()
     _establish_user_session(user)
+
+    dispatch_notification_event(
+        user_id=user.id,
+        event_type="account_registered",
+        category="account",
+        context={"loyalty_points": user.loyalty_points or 100},
+        link="/account",
+        channels=("in_app", "email"),
+        idempotency_key=f"acct_reg:{user.id}",
+    )
 
     return jsonify(
         {
@@ -375,6 +386,16 @@ def api_change_password():
 
     user.set_password(new_pw)
     db.session.commit()
+    import time as _t
+
+    dispatch_notification_event(
+        user_id=user.id,
+        event_type="password_changed",
+        category="account",
+        link="/account",
+        channels=("in_app", "email"),
+        idempotency_key=f"pw_chg:{user.id}:{int(_t.time() * 1000)}",
+    )
     return jsonify({"message": "Password updated successfully."}), 200
 
 
@@ -422,6 +443,15 @@ def api_verify_account_mobile():
     user.phone = mobile_number
     user.is_mobile_verified = True
     db.session.commit()
+    dispatch_notification_event(
+        user_id=user.id,
+        event_type="mobile_verified",
+        category="account",
+        context={"masked_mobile": mask_mobile(mobile_number)},
+        link="/account",
+        channels=("in_app", "email"),
+        idempotency_key=f"mob_ver:{user.id}:{mobile_number}",
+    )
     return jsonify({"message": "Mobile number verified.", "user": user.to_dict()}), 200
 
 
@@ -503,4 +533,14 @@ def api_password_reset_confirm():
 
     user.set_password(new_pw)
     db.session.commit()
+    import time as _t
+
+    dispatch_notification_event(
+        user_id=user.id,
+        event_type="password_reset_completed",
+        category="account",
+        link="/login",
+        channels=("in_app", "email"),
+        idempotency_key=f"pw_rst:{user.id}:{int(_t.time() * 1000)}",
+    )
     return jsonify({"message": "Password reset successfully. You may now sign in with your new password."}), 200

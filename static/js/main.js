@@ -725,14 +725,24 @@
             ? list
                 .map(
                   (n) => `
-              <a href="${escapeHtml(n.link)}" style="display:block; padding:8px; border-radius:8px; margin-bottom:6px; background:${n.is_read ? "transparent" : "var(--peach-soft)"};">
+              <a href="${escapeHtml(n.link)}" class="js-header-notif-link" data-id="${n.id}" style="display:block; padding:8px; border-radius:8px; margin-bottom:6px; background:${n.is_read ? "transparent" : "var(--peach-soft)"};">
                 <strong style="display:block; color:var(--charcoal); font-size:0.84rem;">${escapeHtml(n.title)}</strong>
-                <span style="font-size:0.78rem; color:var(--muted);">${escapeHtml(n.message)}</span>
+                <span style="display:block; font-size:0.78rem; color:var(--muted);">${escapeHtml(n.message)}</span>
+                ${n.created_at ? `<span style="display:block; font-size:0.7rem; color:var(--muted); margin-top:2px;">${escapeHtml(new Date(n.created_at).toLocaleString())}</span>` : ""}
               </a>
             `
                 )
                 .join("")
             : `<p style="margin:8px 0;">No notifications yet.</p>`;
+          body.querySelectorAll(".js-header-notif-link").forEach((el) => {
+            el.addEventListener("click", async (evt) => {
+              evt.preventDefault();
+              try {
+                await fetch(`/api/notifications/${el.dataset.id}/read`, { method: "POST" });
+              } catch (_) {}
+              window.location.href = el.getAttribute("href") || "/orders";
+            });
+          });
         }
       });
 

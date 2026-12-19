@@ -3162,5 +3162,383 @@ def test_39_phase10g_razorpay_partial_failed_cod_refunds_webhooks_and_partner_rb
     assert customer_client.get(f"/api/orders/{cod_id}/invoice").status_code == 200
 
 
+def test_40_phase10h_notifications_outbox_preferences_and_privacy(
+    app, client, customer_client, admin_client
+):
+    """Phase 10H: in-app creation, ownership, read/mark-all-read, preferences, promo opt-out & privacy."""
+    from models.extras import Notification
+    from models.notifications import NotificationOutbox, NotificationPreference
+    from services.notification_service import dispatch_notification_event
+
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        other = User(
+            name="Other Privacy User",
+            email="privacy10h@example.com",
+            mobile_number="+919876591000",
+            role="customer",
+            is_active=True,
+        )
+        other.set_password("Privacy#10H")
+        db.session.add(other)
+        db.session.commit()
+        cust_id = cust.id
+        other_id = other.id
+
+    other_client = app.test_client()
+    assert other_client.post("/api/login", json={"email": "privacy10h@example.com", "password": "Privacy#10H"}).status_code == 200
+
+    # 1. Create in-app + email notifications cleanly; verify OTP/secrets scrubbed from outbox payload
+    with app.app_context():
+        dispatch_notification_event(
+            user_id=cust_id,
+            event_type="password_reset_completed",
+            category="account",
+            context={"otp_secret": "999888", "password": "SuperSecretPassword!"},
+            link="/account",
+            channels=("in_app", "email"),
+            idempotency_key="10h_priv_pw_1",
+        )
+        dispatch_notification_event(
+            user_id=cust_id,
+            event_type="order_confirmed",
+            category="order",
+            context={"order_number": "VLR-10H-100", "amount": "₹1,499", "estimated_delivery": "2 days"},
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key="10h_priv_ord_1",
+        )
+        # Idempotent duplicate event suppresses repeat creation
+        dispatch_notification_event(
+            user_id=cust_id,
+            event_type="order_confirmed",
+            category="order",
+            context={"order_number": "VLR-10H-100", "amount": "₹1,499"},
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key="10h_priv_ord_1",
+        )
+        assert Notification.query.filter_by(user_id=cust_id, idempotency_key="10h_priv_ord_1:in_app").count() == 1
+        out_email = NotificationOutbox.query.filter_by(idempotency_key="10h_priv_pw_1:email").first()
+        assert out_email is not None
+        assert "999888" not in (out_email.payload_json or "")
+        assert "SuperSecretPassword!" not in (out_email.payload_json or "")
+        assert out_email.status == "logged_dev"  # Never falsely claimed delivered in dev!
+
+    # 2. Customer notification centre, unread count, single-read, ownership & mark-all-read
+    assert customer_client.get("/notifications").status_code == 200
+    n_res = customer_client.get("/api/notifications")
+    assert n_res.status_code == 200
+    n_data = n_res.get_json()
+    assert n_data["unread_count"] >= 2
+    first_nid = n_data["notifications"][0]["id"]
+
+    # Ownership: other customer cannot view/read customer's notification (404)
+    assert other_client.post(f"/api/notifications/{first_nid}/read").status_code == 404
+
+    # Single notification read decrements unread count cleanly
+    single_read = customer_client.post(f"/api/notifications/{first_nid}/read")
+    assert single_read.status_code == 200
+    assert single_read.get_json()["notification"]["is_read"] is True
+    assert single_read.get_json()["unread_count"] == n_data["unread_count"] - 1
+
+    # Mark all read sets unread_count == 0
+    all_read = customer_client.post("/api/notifications/read")
+    assert all_read.status_code == 200
+    assert all_read.get_json()["unread_count"] == 0
+    assert customer_client.get("/api/notifications").get_json()["unread_count"] == 0
+
+    # 3. Transactional vs Promotional separation & opt-out gating
+    # Enabling transactional sms_transactional_enabled NEVER grants promotional permission
+    pref_res = customer_client.put(
+        "/api/notifications/preferences",
+        json={
+            "order_delivery_updates": True,
+            "payment_updates": True,
+            "returns_refunds": False,
+            "sms_transactional_enabled": True,
+            "promotional_messages": False,
+            "promotional_sms_opt_in": True,  # Should be forced False when promotional_messages=False!
+        },
+    )
+    assert pref_res.status_code == 200
+    p_json = pref_res.get_json()["preferences"]
+    assert p_json["sms_transactional_enabled"] is True
+    assert p_json["promotional_messages"] is False
+    assert p_json["promotional_sms_opt_in"] is False
+
+    with app.app_context():
+        # Promotional dispatch blocked -> skipped_opt_out
+        dispatch_notification_event(
+            user_id=cust_id,
+            event_type="promo_campaign",
+            category="promo",
+            context={"promo_title": "Flash Deal", "promo_message": "50% off"},
+            channels=("email", "sms"),
+            idempotency_key="10h_promo_blocked_1",
+            is_promotional=True,
+        )
+        promo_rows = NotificationOutbox.query.filter(
+            NotificationOutbox.idempotency_key.like("10h_promo_blocked_1:%")
+        ).all()
+        assert len(promo_rows) == 2
+        assert all(r.status == "skipped_opt_out" for r in promo_rows)
+
+
+def test_41_phase10h_lifecycle_events_msg91_email_retries_and_admin_rbac(
+    app, client, customer_client, admin_client, monkeypatch
+):
+    """Phase 10H: registration/reset/order/payment/delivery/cancel/return/refund events, MSG91 DLR, SMTP, retries & admin RBAC."""
+    import hashlib
+    import hmac
+    import json as _json
+    import smtplib
+    import urllib.request
+    from models.extras import Notification
+    from models.notifications import NotificationOutbox
+    from models.operations import CenterInventory, DeliveryZone, FulfillmentCenter
+    from services.sms_service import send_transactional_sms
+
+    with app.app_context():
+        prod = Product(
+            name="Phase10H Notif Test Item",
+            description="Item for full lifecycle notification coverage.",
+            image="/static/images/prod-headphones.jpg",
+            category="Electronics",
+            brand="VeloraLab",
+            price=1800.00,
+            stock=10,
+        )
+        db.session.add(prod)
+        fc = FulfillmentCenter(code="BLR-10H", name="Bengaluru 10H Hub", city="Bengaluru", postal_code="560001", is_active=True)
+        db.session.add(fc)
+        db.session.flush()
+        if not DeliveryZone.query.filter_by(pincode="560001").first():
+            db.session.add(DeliveryZone(pincode="560001", city="Bengaluru", zone_name="BLR 10H", fulfillment_center_id=fc.id, is_active=True))
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        cust.is_mobile_verified = True
+        cust.mobile_number = "+919876500001"
+        cust.sms_opt_in = True
+        db.session.commit()
+        pid = prod.id
+        fc_id = fc.id
+
+    # Link delivery partner profile cleanly
+    dp_res = admin_client.post(
+        "/api/admin/delivery-partners",
+        json={"name": "Partner 10H", "phone": "+919876588881", "fulfillment_center_id": fc_id, "email": "dp10h@example.com", "password": "Partner#10H"},
+    )
+    assert dp_res.status_code in (200, 201)
+    dp_id = dp_res.get_json()["partner"]["id"]
+    dp_client = app.test_client()
+    assert dp_client.post("/api/login", json={"email": "dp10h@example.com", "password": "Partner#10H"}).status_code == 200
+
+    # 1. Account events: OTP Registration + Password Reset Completion create in_app + outbox records
+    reg = client.post(
+        "/api/register",
+        json={"name": "Neha 10H", "email": "neha10h@example.com", "mobile_number": "9876512340", "password": "Password10H"},
+    )
+    assert reg.status_code == 201
+    otp_reg = reg.get_json()["otp_dispatch"]["dev_test_otp"]
+    vreg = client.post("/api/auth/register/verify-otp", json={"mobile_number": "9876512340", "otp": otp_reg})
+    assert vreg.status_code == 200
+    uid_neha = vreg.get_json()["user"]["id"]
+
+    rst_req = client.post("/api/auth/password/reset-request", json={"mobile_number": "9876512340"})
+    assert rst_req.status_code == 200
+    otp_rst = rst_req.get_json()["otp_dispatch"]["dev_test_otp"]
+    assert client.post(
+        "/api/auth/password/reset-confirm",
+        json={"mobile_number": "9876512340", "otp": otp_rst, "new_password": "NewPassword10H"},
+    ).status_code == 200
+    client.post("/api/logout")
+
+    with app.app_context():
+        ev_types = {n.event_type for n in Notification.query.filter_by(user_id=uid_neha).all()}
+        assert "account_registered" in ev_types
+        assert "password_reset_completed" in ev_types
+
+    # 2. SMTP configured email dispatch -> status='sent' (never claimed delivered!) + retry failure recovery
+    smtp_state = {"fail": True, "sent_count": 0}
+
+    class _FakeSmtp:
+        def __init__(self, host, port, timeout=10):
+            pass
+        def starttls(self):
+            pass
+        def login(self, u, p):
+            pass
+        def send_message(self, msg):
+            if smtp_state["fail"]:
+                raise OSError("Simulated SMTP relay outage")
+            smtp_state["sent_count"] += 1
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSmtp)
+    app.config["EMAIL_PROVIDER"] = "smtp"
+    app.config["SMTP_HOST"] = "smtp.velora-test.local"
+    app.config["SMTP_USERNAME"] = "mailer"
+    app.config["SMTP_PASSWORD"] = "smtp_secret_never_leak"
+
+    # Place order -> Processing -> Shipped -> Out for Delivery -> Delivered -> Return -> Approved -> Received -> Inspected -> COD Pending Refund -> Confirmed
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+    o_res = customer_client.post(
+        "/api/orders",
+        json={"customer_name": "Aarav", "customer_email": "customer@velora.com", "customer_phone": "+919876500001", "shipping_address": "MG Rd", "city": "Bengaluru", "postal_code": "560001", "payment_method": "COD"},
+    )
+    assert o_res.status_code == 201
+    oid = o_res.get_json()["order"]["id"]
+    oi_id = o_res.get_json()["order"]["items"][0]["id"]
+
+    with app.app_context():
+        ord_obj = db.session.get(Order, oid)
+        ord_obj.fulfillment_center_id = fc_id
+        db.session.commit()
+
+    assert admin_client.put(f"/api/orders/{oid}/status", json={"status": "Processing"}).status_code == 200
+    assert admin_client.put(f"/api/orders/{oid}/status", json={"status": "Shipped"}).status_code == 200
+    assert admin_client.post(f"/api/admin/orders/{oid}/assign-partner", json={"delivery_partner_id": dp_id}).status_code == 200
+    assert dp_client.put(f"/api/delivery-partner/orders/{oid}/status", json={"delivery_status": "Out for Delivery", "proof_note": "On bike"}).status_code == 200
+    assert dp_client.put(f"/api/delivery-partner/orders/{oid}/status", json={"delivery_status": "Delivered", "proof_note": "Handed over"}).status_code == 200
+
+    # Return + Approve + Receive + Inspect + COD Pending Refund -> Confirmed
+    rr = customer_client.post("/api/returns", json={"order_id": oid, "order_item_id": oi_id, "return_quantity": 1, "reason_code": "defective", "reason": "Speaker rattle during test"})
+    assert rr.status_code == 201
+    rid = rr.get_json()["return_request"]["id"]
+    assert admin_client.put(f"/api/admin/returns/{rid}", json={"status": "Approved"}).status_code == 200
+    assert admin_client.put(f"/api/admin/returns/{rid}", json={"status": "Received"}).status_code == 200
+    assert admin_client.post(f"/api/admin/returns/{rid}/inspect", json={"disposition": "damaged_non_restockable", "inspection_notes": "Confirmed defective"}).status_code == 200
+    rf = admin_client.post("/api/admin/refunds", json={"order_id": oid, "amount": 500.0, "reason": "Return refund", "mark_manual_pending": True})
+    assert rf.status_code == 201
+    rf_id = rf.get_json()["refund"]["id"]
+    assert admin_client.post(f"/api/admin/refunds/{rf_id}/confirm-cod", json={"manual_reference": "UTR-10H-5566"}).status_code == 200
+
+    with app.app_context():
+        cust_id = User.query.filter_by(email="customer@velora.com").first().id
+        cust_evts = {n.event_type for n in Notification.query.filter_by(user_id=cust_id).all()}
+        for expected_evt in (
+            "order_confirmed",
+            "payment_confirmed",
+            "order_processing",
+            "order_shipped",
+            "out_for_delivery",
+            "order_delivered",
+            "return_requested",
+            "return_approved",
+            "return_inspected",
+            "refund_pending",
+            "refund_processed",
+        ):
+            assert expected_evt in cust_evts, f"Missing notification event {expected_evt}"
+
+        # SMTP outage produced failed email records WITHOUT rolling back the confirmed order!
+        failed_mail = NotificationOutbox.query.filter_by(channel="email", status="failed", order_id=oid).first()
+        assert failed_mail is not None
+        failed_mail_id = failed_mail.id
+        # Order/refund integrity intact despite email failures
+        assert db.session.get(Order, oid).status == "Delivered"
+
+    # Admin retries failed email after SMTP recovers -> becomes 'sent' (and completed record cannot retry again -> 400)
+    # First test bounded retry exhaustion on a sibling failed email row
+    with app.app_context():
+        sibling_fail = NotificationOutbox.query.filter(
+            NotificationOutbox.channel == "email",
+            NotificationOutbox.status == "failed",
+            NotificationOutbox.id != failed_mail_id,
+        ).first()
+        sib_id = sibling_fail.id
+    for _ in range(3):
+        assert admin_client.post(f"/api/admin/notifications/{sib_id}/retry").status_code == 200
+    assert admin_client.post(f"/api/admin/notifications/{sib_id}/retry").status_code == 409
+
+    smtp_state["fail"] = False
+    retry_ok = admin_client.post(f"/api/admin/notifications/{failed_mail_id}/retry")
+    assert retry_ok.status_code == 200
+    assert retry_ok.get_json()["notification"]["status"] == "sent"
+    assert smtp_state["sent_count"] == 1
+    assert admin_client.post(f"/api/admin/notifications/{failed_mail_id}/retry").status_code == 400
+
+    # Unconfigured MSG91 records provider_unavailable honestly on SMS outbox
+    with app.app_context():
+        app.config["SMS_PROVIDER"] = "development"
+        app.config["MSG91_AUTH_KEY"] = ""
+        send_transactional_sms(mobile_number="+919876500001", event_type="order_confirmed", message_body="Unconfigured test", user_id=cust_id, order_id=oid)
+        unavail_sms = NotificationOutbox.query.filter_by(channel="sms", status="provider_unavailable").first()
+        assert unavail_sms is not None
+
+    # Mocked live MSG91 + DLR webhook auth + duplicate callback suppression
+    app.config["SMS_PROVIDER"] = "msg91"
+    app.config["MSG91_AUTH_KEY"] = "live_key_secret_xyz"
+    app.config["MSG91_DLT_PE_ID"] = "1101999000111"
+    app.config["MSG91_DLT_TE_ID_ORDER_CONFIRMED"] = "1107000111222"
+    app.config["MSG91_WEBHOOK_SECRET"] = "msg91_wh_sec_10h"
+
+    class _MockMsg91Resp:
+        status = 200
+        def read(self):
+            return b'{"type":"success","request_id":"REQ-10H-XYZ"}'
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=8: _MockMsg91Resp())
+    with app.app_context():
+        live_sms = send_transactional_sms(
+            mobile_number="+919876500001",
+            event_type="order_confirmed",
+            message_body="MSG91 live test",
+            user_id=cust_id,
+            order_id=oid,
+            idempotency_key="10h_msg91_live_1",
+        )
+        assert live_sms["status"] == "gateway_accepted"
+        out_sms = NotificationOutbox.query.filter_by(provider_message_id="REQ-10H-XYZ").first()
+        assert out_sms is not None and out_sms.status == "gateway_accepted"
+
+    # Bad webhook secret -> 401; valid callback -> delivered; duplicate callback -> duplicate_count >= 1
+    assert client.post("/api/webhooks/msg91/dlr", headers={"X-MSG91-Webhook-Secret": "wrong"}, json={"requestId": "REQ-10H-XYZ", "status": "1"}).status_code == 401
+    dlr_good = client.post(
+        "/api/webhooks/msg91/dlr",
+        headers={"X-MSG91-Webhook-Secret": "msg91_wh_sec_10h"},
+        json={"requestId": "REQ-10H-XYZ", "telNum": "919876500001", "status": "1", "desc": "DELIVRD"},
+    )
+    assert dlr_good.status_code == 200
+    assert dlr_good.get_json()["updated_count"] == 1
+    dlr_dup = client.post(
+        "/api/webhooks/msg91/dlr",
+        headers={"X-MSG91-Webhook-Secret": "msg91_wh_sec_10h"},
+        json={"requestId": "REQ-10H-XYZ", "telNum": "919876500001", "status": "1", "desc": "DELIVRD"},
+    )
+    assert dlr_dup.status_code == 200
+    assert dlr_dup.get_json()["duplicate_count"] >= 1
+    with app.app_context():
+        assert NotificationOutbox.query.filter_by(provider_message_id="REQ-10H-XYZ").first().status == "delivered"
+
+    # 3. Admin Dashboard, Template Versioning, Secret Scrubbing & Strict RBAC (customer/partner blocked)
+    assert customer_client.get("/api/admin/notifications").status_code == 403
+    assert dp_client.get("/api/admin/notifications").status_code == 403
+    assert customer_client.get("/api/admin/notification-templates").status_code == 403
+    assert dp_client.post(f"/api/admin/notifications/{failed_mail_id}/retry").status_code == 403
+
+    assert admin_client.get("/admin/notifications").status_code == 200
+    adm_data = admin_client.get("/api/admin/notifications?channel=email").get_json()
+    adm_dump = _json.dumps(adm_data)
+    assert "smtp_secret_never_leak" not in adm_dump
+    assert "live_key_secret_xyz" not in adm_dump
+    assert len(adm_data["outbox"]) >= 1
+
+    tpl_upd = admin_client.put(
+        "/api/admin/notification-templates",
+        json={"event_type": "order_confirmed", "title_template": "VELORA Confirmed: {order_number}"},
+    )
+    assert tpl_upd.status_code == 200
+    assert tpl_upd.get_json()["template"]["version"] == 2
+
+
+
 
 

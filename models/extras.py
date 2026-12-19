@@ -410,10 +410,18 @@ class Notification(db.Model):
         nullable=False,
         index=True,
     )
+    category = db.Column(db.String(40), nullable=False, default="general", index=True)
+    event_type = db.Column(db.String(60), nullable=True, index=True)
+    idempotency_key = db.Column(db.String(160), unique=True, nullable=True, index=True)
+    related_order_id = db.Column(
+        db.Integer, db.ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
+    )
+    related_return_id = db.Column(db.Integer, nullable=True)
     title = db.Column(db.String(140), nullable=False)
     message = db.Column(db.String(300), nullable=False)
     link = db.Column(db.String(200), nullable=True)
     is_read = db.Column(db.Boolean, nullable=False, default=False)
+    read_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -423,10 +431,15 @@ class Notification(db.Model):
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "category": self.category or "general",
+            "event_type": self.event_type or "",
+            "related_order_id": self.related_order_id,
+            "related_return_id": self.related_return_id,
             "title": self.title,
             "message": self.message,
             "link": self.link or "/orders",
             "is_read": bool(self.is_read),
+            "read_at": self.read_at.isoformat() if self.read_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

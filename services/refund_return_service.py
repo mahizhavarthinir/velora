@@ -176,15 +176,19 @@ def cancel_order_or_item(
             stock_released=False,
         )
         db.session.add(req)
-        db.session.add(
-            Notification(
-                user_id=user_id,
-                title=f"Cancellation Requested ({order.order_number})",
-                message="Your cancellation request is under admin review before dispatch.",
-                link="/orders",
-            )
-        )
         db.session.commit()
+        from services.notification_service import dispatch_notification_event
+
+        dispatch_notification_event(
+            user_id=user_id,
+            event_type="cancellation_requested",
+            category="order",
+            order_id=order.id,
+            context={"order_number": order.order_number},
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"cancel_req:{req.id}",
+        )
         return {
             "mode": "pending_admin_review",
             "message": "Order is currently processing; your cancellation request has been sent for admin review.",
@@ -265,15 +269,22 @@ def cancel_order_or_item(
                 stock_released=True,
             )
             db.session.add(req)
-            db.session.add(
-                Notification(
-                    user_id=user_id,
-                    title=f"Item Cancelled ({order.order_number})",
-                    message=f"{item.product_name} (Qty {qty_to_cancel}) cancelled and stock released.",
-                    link="/orders",
-                )
-            )
             db.session.commit()
+            from services.notification_service import dispatch_notification_event
+
+            dispatch_notification_event(
+                user_id=user_id,
+                event_type="order_cancelled",
+                category="order",
+                order_id=order.id,
+                context={
+                    "order_number": order.order_number,
+                    "note": f"Item '{item.product_name}' x{qty_to_cancel} cancelled and stock released.",
+                },
+                link="/orders",
+                channels=("in_app", "email"),
+                idempotency_key=f"cancel_item:{req.id}",
+            )
         return {
             "mode": "item_cancelled",
             "message": f"Cancelled {qty_to_cancel} unit(s) of '{item.product_name}' cleanly.",
@@ -359,15 +370,22 @@ def admin_review_cancellation(
 
     if clean_dec == "Rejected":
         cr.status = "Rejected"
-        db.session.add(
-            Notification(
-                user_id=cr.user_id,
-                title=f"Cancellation Declined ({cr.order.order_number})",
-                message=cr.admin_notes or "Your cancellation request could not be approved because dispatch is underway.",
-                link="/orders",
-            )
-        )
         db.session.commit()
+        from services.notification_service import dispatch_notification_event
+
+        dispatch_notification_event(
+            user_id=cr.user_id,
+            event_type="cancellation_rejected",
+            category="order",
+            order_id=cr.order_id,
+            context={
+                "order_number": cr.order.order_number,
+                "note": cr.admin_notes or "Your cancellation request could not be approved because dispatch is underway.",
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"cancel_rej:{cr.id}",
+        )
         return cr
 
     # Approve and release inventory exactly once
@@ -516,15 +534,24 @@ def create_customer_return_request(*, user_id: int, payload: dict) -> ReturnRequ
         status="Requested",
     )
     db.session.add(rr)
-    db.session.add(
-        Notification(
-            user_id=user_id,
-            title=f"{req_type} Request Submitted",
-            message=f"We received your {req_type.lower()} request for {order.order_number}. Status: Requested.",
-            link="/orders",
-        )
-    )
     db.session.commit()
+    from services.notification_service import dispatch_notification_event
+
+    dispatch_notification_event(
+        user_id=user_id,
+        event_type="return_requested",
+        category="return",
+        order_id=order.id,
+        return_request_id=rr.id,
+        context={
+            "order_number": order.order_number,
+            "return_id": rr.id,
+            "pickup_status": rr.pickup_status,
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ret_req:{rr.id}",
+    )
     return rr
 
 
@@ -551,15 +578,34 @@ def admin_update_return_status(
     elif new_status == "Pickup Scheduled":
         rr.pickup_status = "Scheduled by Admin (Manual Arrangement)"
 
-    db.session.add(
-        Notification(
-            user_id=rr.user_id,
-            title=f"{rr.request_type} Update ({rr.order.order_number if rr.order else ''})",
-            message=f"Your {rr.request_type.lower()} request status is now {new_status}.",
-            link="/orders",
-        )
-    )
     db.session.commit()
+    from services.notification_service import dispatch_notification_event
+
+    ret_evt = "pickup_updated"
+    if new_status == "Approved":
+        ret_evt = "return_approved"
+    elif new_status == "Rejected":
+        ret_evt = "return_rejected"
+    elif new_status == "Inspected":
+        ret_evt = "return_inspected"
+    dispatch_notification_event(
+        user_id=rr.user_id,
+        event_type=ret_evt,
+        category="return",
+        order_id=rr.order_id,
+        return_request_id=rr.id,
+        context={
+            "order_number": rr.order.order_number if rr.order else "",
+            "return_id": rr.id,
+            "status": new_status,
+            "pickup_status": rr.pickup_status or "Pending Manual Arrangement",
+            "disposition": rr.inventory_disposition or "",
+            "note": rr.admin_notes or f"Status updated to {new_status}",
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ret_upd:{rr.id}:{new_status}:{rr.pickup_status}",
+    )
     if rr.order and new_status in ("Approved", "Refund Approved", "Refunded", "Rejected"):
         notify_order_sms_event(
             rr.order,
@@ -650,6 +696,25 @@ def admin_inspect_return_inventory(
         if rr.status in ("Requested", "Approved", "Pickup Scheduled", "Picked Up", "Received"):
             rr.status = "Inspected"
         db.session.commit()
+
+    from services.notification_service import dispatch_notification_event
+
+    dispatch_notification_event(
+        user_id=rr.user_id,
+        event_type="return_inspected",
+        category="return",
+        order_id=rr.order_id,
+        return_request_id=rr.id,
+        context={
+            "order_number": rr.order.order_number if rr.order else "",
+            "return_id": rr.id,
+            "disposition": rr.inventory_disposition,
+            "note": rr.inspection_notes or "",
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"ret_insp:{rr.id}",
+    )
     return rr
 
 
@@ -798,15 +863,24 @@ def process_refund_request(
         if refund_mode == "manual_cod":
             if mark_manual_pending or not rf_row.manual_reference:
                 # Honest pending manual COD refund workflow until bank/UPI ref recorded
-                db.session.add(
-                    Notification(
-                        user_id=order.user_id,
-                        title=f"Manual Refund Pending ({order.order_number})",
-                        message=f"Manual COD refund of Rs.{float(req_amt):,.2f} is pending payout reference.",
-                        link="/orders",
-                    )
-                )
                 db.session.commit()
+                from services.notification_service import dispatch_notification_event
+
+                dispatch_notification_event(
+                    user_id=order.user_id,
+                    event_type="refund_pending",
+                    category="refund",
+                    order_id=order.id,
+                    refund_id=rf_row.id,
+                    context={
+                        "order_number": order.order_number,
+                        "amount": f"Rs.{float(req_amt):,.2f}",
+                        "refund_mode": refund_mode,
+                    },
+                    link="/orders",
+                    channels=("in_app", "email"),
+                    idempotency_key=f"rf_pend:{rf_row.id}",
+                )
                 return {
                     "duplicate": False,
                     "refund": rf_row.to_dict(),
@@ -842,6 +916,23 @@ def process_refund_request(
                 rf_row.status = "failed"
                 rf_row.failure_reason = msg[:255]
                 db.session.commit()
+                from services.notification_service import dispatch_notification_event
+
+                dispatch_notification_event(
+                    user_id=order.user_id,
+                    event_type="refund_failed",
+                    category="refund",
+                    order_id=order.id,
+                    refund_id=rf_row.id,
+                    context={
+                        "order_number": order.order_number,
+                        "amount": f"Rs.{float(req_amt):,.2f}",
+                        "note": msg[:160],
+                    },
+                    link="/orders",
+                    channels=("in_app", "email"),
+                    idempotency_key=f"rf_fail:{rf_row.id}",
+                )
                 raise PostPurchaseError(f"Razorpay refund failed: {msg}", code)
 
         else:
@@ -864,15 +955,26 @@ def process_refund_request(
             rr.status = "Refunded"
 
         ref_disp = rf_row.provider_refund_id or rf_row.manual_reference or f"RF-{rf_row.id}"
-        db.session.add(
-            Notification(
-                user_id=order.user_id,
-                title=f"Refund Processed ({order.order_number})",
-                message=f"Refund of Rs.{float(req_amt):,.2f} processed via {refund_mode} (Ref: {ref_disp}).",
-                link="/orders",
-            )
-        )
         db.session.commit()
+
+        from services.notification_service import dispatch_notification_event
+
+        dispatch_notification_event(
+            user_id=order.user_id,
+            event_type="refund_processed",
+            category="refund",
+            order_id=order.id,
+            refund_id=rf_row.id,
+            context={
+                "order_number": order.order_number,
+                "amount": f"Rs.{float(req_amt):,.2f}",
+                "refund_mode": refund_mode,
+                "ref_code": ref_disp,
+            },
+            link="/orders",
+            channels=("in_app", "email"),
+            idempotency_key=f"rf_proc:{rf_row.id}",
+        )
 
         notify_order_sms_event(
             order,
@@ -932,13 +1034,23 @@ def confirm_pending_cod_refund(
             rr.approved_refund_amount = req_amt
             rr.status = "Refunded"
 
-    db.session.add(
-        Notification(
-            user_id=order.user_id,
-            title=f"COD Refund Completed ({order.order_number})",
-            message=f"Manual COD refund of Rs.{float(req_amt):,.2f} confirmed (Ref: {clean_ref}).",
-            link="/orders",
-        )
-    )
     db.session.commit()
+    from services.notification_service import dispatch_notification_event
+
+    dispatch_notification_event(
+        user_id=order.user_id,
+        event_type="refund_processed",
+        category="refund",
+        order_id=order.id,
+        refund_id=rf_row.id,
+        context={
+            "order_number": order.order_number,
+            "amount": f"Rs.{float(req_amt):,.2f}",
+            "refund_mode": "manual_cod",
+            "ref_code": clean_ref,
+        },
+        link="/orders",
+        channels=("in_app", "email"),
+        idempotency_key=f"rf_cod_conf:{rf_row.id}",
+    )
     return {"refund": rf_row.to_dict(), "order": order.to_dict()}

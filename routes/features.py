@@ -525,19 +525,73 @@ def api_delete_address(addr_id: int):
     return jsonify({"message": "Address deleted."}), 200
 
 
-# ----------------- Notifications -----------------
+# ----------------- Notifications & Customer Preferences -----------------
+@features_bp.route("/notifications")
+@login_required
+def notifications_page():
+    from services.notification_service import get_or_create_preferences
+
+    user = get_current_user()
+    prefs = get_or_create_preferences(user.id)
+    rows = (
+        Notification.query.filter_by(user_id=user.id)
+        .order_by(Notification.created_at.desc())
+        .limit(80)
+        .all()
+    )
+    unread_count = Notification.query.filter_by(user_id=user.id, is_read=False).count()
+    return render_template(
+        "notifications.html",
+        notifications_list=rows,
+        unread_count=unread_count,
+        preferences=prefs,
+    )
+
+
 @features_bp.route("/api/notifications", methods=["GET"])
 def api_notifications():
     user = get_current_user()
     if not user:
         return jsonify({"notifications": [], "unread_count": 0}), 200
-    rows = Notification.query.filter_by(user_id=user.id).order_by(
-        Notification.created_at.desc()
-    ).limit(15).all()
-    unread = sum(1 for r in rows if not r.is_read)
+    category = (request.args.get("category") or "").strip().lower()
+    unread_only = str(request.args.get("unread_only") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        limit = max(1, min(100, int(request.args.get("limit", 40))))
+    except (TypeError, ValueError):
+        limit = 40
+
+    q = Notification.query.filter_by(user_id=user.id)
+    if category and category != "all":
+        q = q.filter(Notification.category == category)
+    if unread_only:
+        q = q.filter(Notification.is_read.is_(False))
+    rows = q.order_by(Notification.created_at.desc()).limit(limit).all()
+    unread = Notification.query.filter_by(user_id=user.id, is_read=False).count()
     return jsonify(
         {
             "notifications": [n.to_dict() for n in rows],
+            "unread_count": unread,
+        }
+    ), 200
+
+
+@features_bp.route("/api/notifications/<int:notif_id>/read", methods=["POST"])
+@login_required
+def api_mark_single_notification_read(notif_id: int):
+    user = get_current_user()
+    notif = db.session.get(Notification, notif_id)
+    if not notif or notif.user_id != user.id:
+        return jsonify({"error": "Notification not found."}), 404
+    now = datetime.now(timezone.utc)
+    if not notif.is_read:
+        notif.is_read = True
+        notif.read_at = now
+        db.session.commit()
+    unread = Notification.query.filter_by(user_id=user.id, is_read=False).count()
+    return jsonify(
+        {
+            "message": "Notification marked as read.",
+            "notification": notif.to_dict(),
             "unread_count": unread,
         }
     ), 200
@@ -547,11 +601,32 @@ def api_notifications():
 @login_required
 def api_mark_notifications_read():
     user = get_current_user()
+    now = datetime.now(timezone.utc)
     Notification.query.filter_by(user_id=user.id, is_read=False).update(
-        {"is_read": True}
+        {"is_read": True, "read_at": now}
     )
     db.session.commit()
     return jsonify({"message": "Notifications marked as read.", "unread_count": 0}), 200
+
+
+@features_bp.route("/api/notifications/preferences", methods=["GET", "PUT"])
+@login_required
+def api_notification_preferences():
+    from services.notification_service import get_or_create_preferences, update_user_preferences
+
+    user = get_current_user()
+    if request.method == "GET":
+        pref = get_or_create_preferences(user.id)
+        return jsonify({"preferences": pref.to_dict()}), 200
+
+    data = request.get_json(silent=True) or {}
+    pref = update_user_preferences(user.id, data)
+    return jsonify(
+        {
+            "message": "Notification preferences saved.",
+            "preferences": pref.to_dict(),
+        }
+    ), 200
 
 
 # ----------------- Customer Support -----------------

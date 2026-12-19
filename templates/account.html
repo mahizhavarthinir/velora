@@ -57,6 +57,7 @@
         <div style="font-size:0.8rem; color:var(--muted); font-weight:700;">SHOPPING HUB &amp; SECURITY</div>
         <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
           <a href="{{ url_for('orders.orders_page') }}" class="btn btn--primary btn--sm">My Orders</a>
+          <a href="{{ url_for('features.notifications_page') }}" class="btn btn--outline btn--sm">Notifications</a>
           <a href="{{ url_for('cart.cart_page') }}" class="btn btn--outline btn--sm">Cart ({{ account_cart_count or 0 }})</a>
           <button type="button" id="accOpenWishlistBtn" class="btn btn--outline btn--sm">Wishlist ({{ wishlist_count or 0 }})</button>
           <a href="{{ url_for('features.gift_cards_page') }}" class="btn btn--outline btn--sm">Gift Cards</a>
