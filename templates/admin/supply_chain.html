@@ -1,0 +1,168 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Supply Chain &amp; Warehouses — VELORA Admin{% endblock %}
+{% block page_heading %}Warehouses, Stock Transfers, Suppliers &amp; Purchase Orders{% endblock %}
+
+{% block admin_content %}
+<!-- Warehouse Inventory Summary Cards -->
+<div id="scWarehouseCards" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; margin-bottom:22px;"></div>
+
+<!-- Manual Audited Stock Adjustment & Inter-Warehouse Transfer Requests -->
+<div class="admin-grid-2" style="margin-bottom:24px;">
+  <div class="card-panel">
+    <h2 style="font-size:1.1rem; font-weight:800; margin-bottom:12px;">Audited Stock Adjustment</h2>
+    <form id="scAdjustForm" style="display:grid; gap:10px;">
+      <select id="scAdjCenter" class="select">
+        <option value="">Global Catalogue Stock</option>
+      </select>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="number" id="scAdjProductId" class="input" placeholder="Product ID" min="1" required>
+        <input type="number" id="scAdjDelta" class="input" placeholder="Delta (+/- qty)" required>
+      </div>
+      <input type="text" id="scAdjReason" class="input" placeholder="Mandatory adjustment reason (min 3 chars)" required>
+      <button type="submit" class="btn btn--primary btn--sm">Apply Audited Adjustment</button>
+    </form>
+  </div>
+
+  <div class="card-panel">
+    <h2 style="font-size:1.1rem; font-weight:800; margin-bottom:12px;">Create Stock Transfer Request</h2>
+    <form id="scTransferForm" style="display:grid; gap:10px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <select id="scTrFrom" class="select" required></select>
+        <select id="scTrTo" class="select" required></select>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="number" id="scTrProductId" class="input" placeholder="Product ID" min="1" required>
+        <input type="number" id="scTrQty" class="input" placeholder="Quantity" min="1" required>
+      </div>
+      <input type="text" id="scTrReason" class="input" placeholder="Transfer reason (e.g. Regional rebalance)" required>
+      <button type="submit" class="btn btn--dark btn--sm">Request Transfer</button>
+    </form>
+  </div>
+</div>
+
+<!-- Inter-Warehouse Transfer Lifecycle Table -->
+<div class="table-card" style="margin-bottom:24px;">
+  <div class="table-card__header">
+    <h2 style="font-size:1.08rem; font-weight:800;">Inter-Warehouse Stock Transfers</h2>
+    <select id="scTrStatusFilter" class="select" style="width:170px;">
+      <option value="All">All Statuses</option>
+      <option value="Requested">Requested</option>
+      <option value="Approved">Approved</option>
+      <option value="Dispatched">Dispatched</option>
+      <option value="In Transit">In Transit</option>
+      <option value="Partially Received">Partially Received</option>
+      <option value="Received">Received</option>
+      <option value="Rejected">Rejected</option>
+    </select>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Transfer #</th>
+          <th>Route</th>
+          <th>Product</th>
+          <th>Qty (Req / Rec / Dmg)</th>
+          <th>Status</th>
+          <th>Workflow Actions</th>
+        </tr>
+      </thead>
+      <tbody id="scTransfersBody">
+        <tr><td colspan="6" style="color:var(--muted);">Loading transfers...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Suppliers & Purchase Orders -->
+<div class="admin-grid-2" style="margin-bottom:24px;">
+  <div class="card-panel">
+    <h2 style="font-size:1.1rem; font-weight:800; margin-bottom:12px;">Add Supplier</h2>
+    <form id="scSupplierForm" style="display:grid; gap:10px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="text" id="supName" class="input" placeholder="Supplier Name *" required>
+        <input type="text" id="supCode" class="input" placeholder="Code (e.g. SUP-BLR)">
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="text" id="supPerson" class="input" placeholder="Contact Person">
+        <input type="text" id="supPhone" class="input" placeholder="Phone">
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <input type="email" id="supEmail" class="input" placeholder="Email">
+        <input type="text" id="supGstin" class="input" placeholder="GSTIN (optional)">
+      </div>
+      <input type="text" id="supCity" class="input" placeholder="City &amp; Address">
+      <button type="submit" class="btn btn--primary btn--sm">Save Supplier</button>
+    </form>
+  </div>
+
+  <div class="card-panel">
+    <h2 style="font-size:1.1rem; font-weight:800; margin-bottom:12px;">Create Purchase Order</h2>
+    <form id="scPoForm" style="display:grid; gap:10px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <select id="poSupplierId" class="select" required></select>
+        <select id="poCenterId" class="select"><option value="">Global Storefront</option></select>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+        <input type="number" id="poProductId" class="input" placeholder="Product ID" min="1" required>
+        <input type="number" id="poQty" class="input" placeholder="Quantity" min="1" required>
+        <input type="number" id="poCost" class="input" placeholder="Unit Cost ₹" min="0" step="0.01" required>
+      </div>
+      <input type="text" id="poNotes" class="input" placeholder="PO Notes / Reference">
+      <button type="submit" class="btn btn--dark btn--sm">Submit Purchase Order</button>
+    </form>
+  </div>
+</div>
+
+<!-- Purchase Orders & Goods Receipt -->
+<div class="table-card" style="margin-bottom:24px;">
+  <div class="table-card__header">
+    <h2 style="font-size:1.08rem; font-weight:800;">Purchase Orders &amp; Goods Receipt</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>PO #</th>
+          <th>Supplier</th>
+          <th>Product &amp; Warehouse</th>
+          <th>Qty (Ord / Rec / Out)</th>
+          <th>Unit Cost / Total</th>
+          <th>Status</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="scPosBody">
+        <tr><td colspan="7" style="color:var(--muted);">No purchase orders created yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Low Stock Alerts + Stock Movement History -->
+<div class="admin-grid-2">
+  <div class="table-card">
+    <div class="table-card__header"><h2 style="font-size:1.05rem; font-weight:800;">Low Stock &amp; Reorder Suggestions</h2></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Scope</th><th>Product</th><th>Avail / Thresh</th><th>Suggested Qty</th></tr></thead>
+        <tbody id="scLowAlertsBody"><tr><td colspan="4" style="color:var(--muted);">Checking stock thresholds...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="table-card">
+    <div class="table-card__header"><h2 style="font-size:1.05rem; font-weight:800;">Stock Movement Audit Ledger</h2></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Product</th><th>Warehouse</th><th>Prev &rarr; New (&Delta;)</th><th>Reason / Type</th></tr></thead>
+        <tbody id="scMovementsBody"><tr><td colspan="4" style="color:var(--muted);">Loading movements...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/supply_chain_admin.js') }}"></script>
+{% endblock %}

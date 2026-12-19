@@ -3861,6 +3861,287 @@ def test_43_phase10i_products_inventory_delivery_csv_exports_and_pagination(
         assert AuditLog.query.filter_by(action="analytics_csv_exported").count() >= 6
 
 
+def test_44_phase10j_warehouses_adjustments_concurrency_and_transfers(
+    app, client, customer_client, admin_client
+):
+    """Phase 10J: warehouse summary, negative stock guard, concurrency, transfers (approve/reject/dispatch/partial & dup receipt)."""
+    import threading
+    from models.extras import AuditLog
+    from models.operations import CenterInventory, StockMovement
+    from services.supply_chain_service import SupplyChainError, adjust_inventory_with_audit
+
+    # 1. Warehouse creation & RBAC (customer & delivery_partner blocked)
+    w1_res = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={"code": "WH-BLR-10J", "name": "Bengaluru Hub 10J", "city": "Bengaluru", "postal_code": "560001", "capacity_units": 500, "is_active": True},
+    )
+    assert w1_res.status_code == 201
+    w1_id = w1_res.get_json()["center"]["id"]
+    w2_res = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={"code": "WH-MUM-10J", "name": "Mumbai Hub 10J", "city": "Mumbai", "postal_code": "400001", "capacity_units": 300, "is_active": True},
+    )
+    assert w2_res.status_code == 201
+    w2_id = w2_res.get_json()["center"]["id"]
+
+    admin_client.post(
+        "/api/admin/delivery-partners",
+        json={"name": "Partner 10J", "phone": "+919876544441", "fulfillment_center_id": w1_id, "email": "dp10j@example.com", "password": "Partner#10J"},
+    )
+    dp_client = app.test_client()
+    assert dp_client.post("/api/login", json={"email": "dp10j@example.com", "password": "Partner#10J"}).status_code == 200
+
+    for path in ("/api/admin/warehouses/summary", "/api/admin/stock-transfers", "/api/admin/suppliers", "/api/admin/purchase-orders", "/api/admin/goods-receipts", "/api/admin/inventory/low-stock-alerts"):
+        assert client.get(path).status_code == 401
+        assert customer_client.get(path).status_code == 403
+        assert dp_client.get(path).status_code == 403
+        assert admin_client.get(path).status_code == 200
+
+    with app.app_context():
+        pid = Product.query.first().id
+
+    # 2. Inventory adjustment: mandatory reason, negative stock blocked, previous/new quantity & audit trail
+    assert admin_client.post("/api/admin/inventory/adjust", json={"fulfillment_center_id": w1_id, "product_id": pid, "delta": 20, "reason": ""}).status_code == 400
+    assert admin_client.post("/api/admin/inventory/adjust", json={"fulfillment_center_id": w1_id, "product_id": pid, "delta": -5, "reason": "Test negative"}).status_code == 400
+
+    adj = admin_client.post(
+        "/api/admin/inventory/adjust",
+        json={"fulfillment_center_id": w1_id, "product_id": pid, "delta": 25, "reorder_level": 8, "reason": "Initial WH1 inward stock"},
+    )
+    assert adj.status_code == 200
+    assert adj.get_json()["movement"]["previous_quantity"] == 0
+    assert adj.get_json()["movement"]["new_quantity"] == 25
+
+    # Concurrent warehouse adjustments serialize cleanly without lost updates
+    barrier = threading.Barrier(4)
+    errs = []
+
+    def _conc_adj(delta_val):
+        with app.app_context():
+            try:
+                barrier.wait(timeout=5)
+                adjust_inventory_with_audit(
+                    product_id=pid,
+                    fulfillment_center_id=w1_id,
+                    delta=delta_val,
+                    reason="Concurrent cycle count",
+                    admin_user_id=1,
+                )
+            except SupplyChainError as exc:
+                errs.append(exc.message)
+
+    threads = [threading.Thread(target=_conc_adj, args=(2,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errs
+    with app.app_context():
+        inv1 = CenterInventory.query.filter_by(fulfillment_center_id=w1_id, product_id=pid).first()
+        assert inv1.stock_quantity == 33  # 25 + 4*2 = 33 exact
+
+    # 3. Stock Transfer rejection & full lifecycle (Requested -> Approved -> Dispatched/In Transit -> Partial Receive -> Final Receive + Quarantine)
+    tr_rej = admin_client.post(
+        "/api/admin/stock-transfers",
+        json={"from_center_id": w1_id, "to_center_id": w2_id, "product_id": pid, "quantity": 5, "reason": "Rebalance test reject"},
+    )
+    assert tr_rej.status_code == 201
+    rej_id = tr_rej.get_json()["transfer"]["id"]
+    assert admin_client.post(f"/api/admin/stock-transfers/{rej_id}/review", json={"decision": "Rejected", "notes": "Not needed"}).status_code == 200
+    # Rejected transfer cannot be dispatched
+    assert admin_client.post(f"/api/admin/stock-transfers/{rej_id}/dispatch", json={}).status_code == 400
+
+    # Valid transfer of 10 units WH1 -> WH2
+    tr_res = admin_client.post(
+        "/api/admin/stock-transfers",
+        json={"from_center_id": w1_id, "to_center_id": w2_id, "product_id": pid, "quantity": 10, "reason": "Replenish Mumbai hub"},
+    )
+    assert tr_res.status_code == 201
+    tid = tr_res.get_json()["transfer"]["id"]
+    assert admin_client.post(f"/api/admin/stock-transfers/{tid}/dispatch", json={}).status_code == 400  # Must approve first
+    assert admin_client.post(f"/api/admin/stock-transfers/{tid}/review", json={"decision": "Approved"}).status_code == 200
+
+    # Dispatch deducts WH1 (33 -> 23) and marks WH2 in_transit=10; duplicate dispatch blocked (409)
+    disp = admin_client.post(f"/api/admin/stock-transfers/{tid}/dispatch", json={"mark_in_transit": False})
+    assert disp.status_code == 200
+    assert disp.get_json()["transfer"]["status"] == "Dispatched"
+    assert admin_client.post(f"/api/admin/stock-transfers/{tid}/dispatch", json={}).status_code == 409
+    assert admin_client.post(f"/api/admin/stock-transfers/{tid}/in-transit", json={}).status_code == 200
+
+    with app.app_context():
+        assert CenterInventory.query.filter_by(fulfillment_center_id=w1_id, product_id=pid).first().stock_quantity == 23
+        assert CenterInventory.query.filter_by(fulfillment_center_id=w2_id, product_id=pid).first().in_transit_quantity == 10
+
+    # Partial receipt (6 accepted, 1 damaged -> 7 processed, 3 remaining in transit) with idempotency check
+    p_rec = admin_client.post(
+        f"/api/admin/stock-transfers/{tid}/receive",
+        json={"accepted_quantity": 6, "damaged_quantity": 1, "discrepancy_notes": "1 box crushed in transit", "idempotency_key": "trf_part_1"},
+    )
+    assert p_rec.status_code == 200
+    assert p_rec.get_json()["transfer"]["status"] == "Partially Received"
+    # Duplicate partial receipt idempotency blocked (409)
+    assert admin_client.post(
+        f"/api/admin/stock-transfers/{tid}/receive",
+        json={"accepted_quantity": 6, "damaged_quantity": 1, "idempotency_key": "trf_part_1"},
+    ).status_code == 409
+
+    # Final receipt (3 accepted) -> Received; subsequent duplicate receipt blocked (409)
+    f_rec = admin_client.post(
+        f"/api/admin/stock-transfers/{tid}/receive",
+        json={"accepted_quantity": 3, "damaged_quantity": 0, "idempotency_key": "trf_part_2"},
+    )
+    assert f_rec.status_code == 200
+    assert f_rec.get_json()["transfer"]["status"] == "Received"
+    assert admin_client.post(
+        f"/api/admin/stock-transfers/{tid}/receive",
+        json={"accepted_quantity": 1, "damaged_quantity": 0},
+    ).status_code == 409
+
+    with app.app_context():
+        inv2 = CenterInventory.query.filter_by(fulfillment_center_id=w2_id, product_id=pid).first()
+        assert inv2.stock_quantity == 9
+        assert inv2.damaged_quantity == 1
+        assert inv2.quarantined_quantity == 1
+        assert inv2.in_transit_quantity == 0
+        assert inv2.available_quantity == 9
+        assert AuditLog.query.filter_by(action="stock_transfer_received").count() >= 2
+
+    # Warehouse summary reflects exact physical, quarantined, available & capacity utilization
+    wh_sum = admin_client.get(f"/api/admin/warehouses/summary?center_id={w2_id}").get_json()["warehouses"][0]
+    assert wh_sum["physical_stock"] == 9
+    assert wh_sum["quarantined_quantity"] == 1
+    assert wh_sum["in_transit_quantity"] == 0
+    assert wh_sum["capacity_utilization_pct"] is not None
+
+
+def test_45_phase10j_suppliers_pos_goods_receipts_alerts_and_regressions(
+    app, client, customer_client, admin_client
+):
+    """Phase 10J: Supplier CRUD, PO lifecycle, Goods Receipt (partial/damaged/rejected/duplicate), alerts & regressions."""
+    from models.extras import AuditLog
+    from models.operations import CenterInventory, DeliveryZone, FulfillmentCenter
+
+    # 1. Supplier CRUD & RBAC
+    assert customer_client.post("/api/admin/suppliers", json={"name": "HackSup"}).status_code == 403
+    sup_res = admin_client.post(
+        "/api/admin/suppliers",
+        json={"name": "Deccan Components Pvt Ltd", "code": "SUP-DEC", "contact_person": "Ramesh K", "contact_email": "ramesh@deccan.local", "contact_phone": "+919900001122", "city": "Bengaluru", "gstin": "29AABCD1234E1Z5"},
+    )
+    assert sup_res.status_code == 201
+    sup_id = sup_res.get_json()["supplier"]["id"]
+    assert admin_client.put(f"/api/admin/suppliers/{sup_id}", json={"city": "Mysuru", "is_approved": True}).status_code == 200
+    assert admin_client.get(f"/api/admin/suppliers/{sup_id}").get_json()["supplier"]["city"] == "Mysuru"
+
+    fc_res = admin_client.post(
+        "/api/admin/fulfillment-centers",
+        json={"code": "WH-PO-10J", "name": "PO Hub 10J", "city": "Bengaluru", "postal_code": "560001", "supports_quick_commerce": True, "is_active": True},
+    )
+    fc_id = fc_res.get_json()["center"]["id"]
+    admin_client.post(
+        "/api/admin/delivery-zones",
+        json={"pincode": "560001", "city": "Bengaluru", "zone_name": "BLR PO Zone", "fulfillment_center_id": fc_id, "delivery_fee": 0, "min_order_amount": 0, "is_active": True},
+    )
+
+    with app.app_context():
+        p = Product(name="Phase10J Supply Test Item", description="Supply chain test product", image="/static/images/prod-headphones.jpg", category="Electronics", brand="VeloraSC", price=900.00, stock=2)
+        db.session.add(p)
+        db.session.commit()
+        pid = p.id
+
+    # 2. Purchase Order creation + Approval must NOT alter stock before Goods Receipt
+    po_res = admin_client.post(
+        "/api/admin/purchase-orders",
+        json={"supplier_id": sup_id, "fulfillment_center_id": fc_id, "product_id": pid, "quantity": 10, "unit_cost": "450.50", "expected_delivery_date": "2026-12-28", "submit": False},
+    )
+    assert po_res.status_code == 201
+    po_id = po_res.get_json()["purchase_order"]["id"]
+    assert po_res.get_json()["purchase_order"]["status"] == "Draft"
+    assert po_res.get_json()["purchase_order"]["total_cost"] == 4505.0
+
+    # Goods receipt blocked before PO Approved
+    assert admin_client.post("/api/admin/goods-receipts", json={"purchase_order_id": po_id, "received_quantity": 5, "accepted_quantity": 5}).status_code == 400
+    assert admin_client.post(f"/api/admin/purchase-orders/{po_id}/status", json={"status": "Submitted"}).status_code == 200
+    assert admin_client.post(f"/api/admin/purchase-orders/{po_id}/status", json={"status": "Approved"}).status_code == 200
+
+    with app.app_context():
+        assert CenterInventory.query.filter_by(fulfillment_center_id=fc_id, product_id=pid).first() is None
+        assert db.session.get(Product, pid).stock == 2
+
+    # 3. Goods Receipt validation + partial receipt (6 received: 4 accepted, 1 damaged, 1 rejected)
+    assert admin_client.post("/api/admin/goods-receipts", json={"purchase_order_id": po_id, "received_quantity": 5, "accepted_quantity": 4, "damaged_quantity": 0, "rejected_quantity": 0}).status_code == 400
+    grn1 = admin_client.post(
+        "/api/admin/goods-receipts",
+        json={
+            "purchase_order_id": po_id,
+            "received_quantity": 6,
+            "accepted_quantity": 4,
+            "damaged_quantity": 1,
+            "rejected_quantity": 1,
+            "inspection_notes": "1 scratched, 1 wrong model rejected",
+            "idempotency_key": "grn_10j_1",
+        },
+    )
+    assert grn1.status_code == 201
+    # Duplicate GRN idempotency key blocked (409)
+    assert admin_client.post(
+        "/api/admin/goods-receipts",
+        json={"purchase_order_id": po_id, "received_quantity": 6, "accepted_quantity": 4, "damaged_quantity": 1, "rejected_quantity": 1, "idempotency_key": "grn_10j_1"},
+    ).status_code == 409
+
+    # Over-receipt beyond outstanding (4 left, trying 5) blocked (400)
+    assert admin_client.post(
+        "/api/admin/goods-receipts",
+        json={"purchase_order_id": po_id, "received_quantity": 5, "accepted_quantity": 5},
+    ).status_code == 400
+
+    # Receive remaining 4 accepted -> PO becomes Received; further receipt blocked (409)
+    grn2 = admin_client.post(
+        "/api/admin/goods-receipts",
+        json={"purchase_order_id": po_id, "received_quantity": 4, "accepted_quantity": 4, "idempotency_key": "grn_10j_2"},
+    )
+    assert grn2.status_code == 201
+    assert admin_client.post(
+        "/api/admin/goods-receipts",
+        json={"purchase_order_id": po_id, "received_quantity": 1, "accepted_quantity": 1},
+    ).status_code == 409
+
+    with app.app_context():
+        inv = CenterInventory.query.filter_by(fulfillment_center_id=fc_id, product_id=pid).first()
+        assert inv.stock_quantity == 8  # 4 + 4 accepted ONLY!
+        assert inv.damaged_quantity == 1
+        assert inv.quarantined_quantity == 1
+        assert inv.available_quantity == 8
+
+    # Deleting supplier with PO history preserves history by deactivating cleanly
+    assert admin_client.delete(f"/api/admin/suppliers/{sup_id}").status_code == 200
+    assert admin_client.get(f"/api/admin/suppliers/{sup_id}").get_json()["supplier"]["is_active"] is False
+
+    # 4. Low-stock alerts + checkout/analytics/audit integrity
+    alerts = admin_client.get("/api/admin/inventory/low-stock-alerts?threshold=5").get_json()
+    assert any(a["product_id"] == pid and a["suggested_reorder_qty"] > 0 for a in alerts["global_alerts"])
+
+    # Checkout deducts global stock without bypassing locks
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+    co = customer_client.post(
+        "/api/orders",
+        json={"customer_name": "Aarav", "customer_email": "customer@velora.com", "customer_phone": "+919876543210", "shipping_address": "MG Rd", "city": "Bengaluru", "postal_code": "560001", "payment_method": "COD"},
+    )
+    assert co.status_code == 201
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == 1
+
+    # Phase 10I inventory analytics & movement audit checks reflect live changes cleanly
+    bi_inv = admin_client.get("/api/admin/analytics/inventory?filter=low").get_json()
+    assert any(item["id"] == pid and item["stock"] == 1 for item in bi_inv["items"])
+    mvs = admin_client.get(f"/api/admin/inventory/movements?product_id={pid}").get_json()
+    assert mvs["total"] >= 2
+    assert admin_client.get("/admin/supply-chain").status_code == 200
+    with app.app_context():
+        assert AuditLog.query.filter_by(action="goods_receipt_recorded").count() >= 2
+        assert AuditLog.query.filter_by(action="purchase_order_created").count() >= 1
+
+
+
 
 
 

@@ -124,6 +124,23 @@ def _apply_incremental_migrations() -> None:
             ("contact_phone", "VARCHAR(40) NULL"),
             ("contact_email", "VARCHAR(180) NULL"),
             ("operating_hours", "VARCHAR(120) NOT NULL DEFAULT '07:00 - 22:00'"),
+            ("capacity_units", "INT NULL"),
+        ],
+        "suppliers": [
+            ("contact_person", "VARCHAR(120) NULL"),
+            ("address", "TEXT NULL"),
+            ("notes", "VARCHAR(300) NULL"),
+        ],
+        "purchase_orders": [
+            ("received_quantity", "INT NOT NULL DEFAULT 0"),
+            ("expected_delivery_date", "DATE NULL"),
+            ("approved_by_user_id", "INT NULL"),
+            ("approved_at", "DATETIME NULL"),
+        ],
+        "stock_movements": [
+            ("previous_quantity", "INT NULL"),
+            ("new_quantity", "INT NULL"),
+            ("reason", "VARCHAR(255) NULL"),
         ],
         "delivery_zones": [
             ("serviceability_notes", "VARCHAR(255) NULL"),
@@ -132,6 +149,9 @@ def _apply_incremental_migrations() -> None:
         ],
         "center_inventory": [
             ("allocated_quantity", "INT NOT NULL DEFAULT 0"),
+            ("damaged_quantity", "INT NOT NULL DEFAULT 0"),
+            ("quarantined_quantity", "INT NOT NULL DEFAULT 0"),
+            ("in_transit_quantity", "INT NOT NULL DEFAULT 0"),
         ],
         "delivery_partners": [
             ("user_id", "INT NULL"),
@@ -313,6 +333,7 @@ def init_db_and_seed() -> None:
         ProductVariant,
     )
     from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent, RefundTransaction  # noqa: F401
+    from models.supply_chain import GoodsReceipt, StockTransfer  # noqa: F401
     from models.notifications import (  # noqa: F401
         NotificationOutbox,
         NotificationPreference,

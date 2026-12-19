@@ -11,9 +11,12 @@ class Supplier(db.Model):
     code = db.Column(db.String(40), unique=True, nullable=True, index=True)
     contact_email = db.Column(db.String(180), nullable=True)
     contact_phone = db.Column(db.String(40), nullable=True)
+    contact_person = db.Column(db.String(120), nullable=True)
+    address = db.Column(db.Text, nullable=True)
     city = db.Column(db.String(100), nullable=True)
     country = db.Column(db.String(80), nullable=False, default="India")
     gstin = db.Column(db.String(30), nullable=True)
+    notes = db.Column(db.String(300), nullable=True)
     is_approved = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(
@@ -25,20 +28,27 @@ class Supplier(db.Model):
         "PurchaseOrder", back_populates="supplier", cascade="all, delete-orphan"
     )
 
-    def to_dict(self) -> dict:
-        return {
+    def to_dict(self, include_sensitive: bool = True) -> dict:
+        data = {
             "id": self.id,
             "name": self.name,
             "code": self.code or "",
-            "contact_email": self.contact_email or "",
-            "contact_phone": self.contact_phone or "",
             "city": self.city or "",
             "country": self.country,
-            "gstin": self.gstin or "",
             "is_approved": bool(self.is_approved),
             "is_active": bool(self.is_active),
+            "product_count": len(self.products or []),
+            "po_count": len(self.purchase_orders or []),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+        if include_sensitive:
+            data["contact_email"] = self.contact_email or ""
+            data["contact_phone"] = self.contact_phone or ""
+            data["contact_person"] = self.contact_person or ""
+            data["address"] = self.address or ""
+            data["gstin"] = self.gstin or ""
+            data["notes"] = self.notes or ""
+        return data
 
 
 class FulfillmentCenter(db.Model):
@@ -54,6 +64,7 @@ class FulfillmentCenter(db.Model):
     contact_phone = db.Column(db.String(40), nullable=True)
     contact_email = db.Column(db.String(180), nullable=True)
     operating_hours = db.Column(db.String(120), nullable=False, default="07:00 - 22:00")
+    capacity_units = db.Column(db.Integer, nullable=True)
     supports_quick_commerce = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(
@@ -84,6 +95,7 @@ class FulfillmentCenter(db.Model):
             "contact_phone": self.contact_phone or "",
             "contact_email": self.contact_email or "",
             "operating_hours": self.operating_hours or "07:00 - 22:00",
+            "capacity_units": int(self.capacity_units) if self.capacity_units is not None else None,
             "supports_quick_commerce": bool(self.supports_quick_commerce),
             "is_active": bool(self.is_active),
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -176,6 +188,9 @@ class CenterInventory(db.Model):
     stock_quantity = db.Column(db.Integer, nullable=False, default=0)
     reserved_quantity = db.Column(db.Integer, nullable=False, default=0)
     allocated_quantity = db.Column(db.Integer, nullable=False, default=0)
+    damaged_quantity = db.Column(db.Integer, nullable=False, default=0)
+    quarantined_quantity = db.Column(db.Integer, nullable=False, default=0)
+    in_transit_quantity = db.Column(db.Integer, nullable=False, default=0)
     reorder_level = db.Column(db.Integer, nullable=False, default=5)
     updated_at = db.Column(
         db.DateTime,
@@ -200,6 +215,15 @@ class CenterInventory(db.Model):
         db.CheckConstraint(
             "allocated_quantity >= 0", name="ck_center_inv_allocated_nonneg"
         ),
+        db.CheckConstraint(
+            "damaged_quantity >= 0", name="ck_center_inv_damaged_nonneg"
+        ),
+        db.CheckConstraint(
+            "quarantined_quantity >= 0", name="ck_center_inv_quarantined_nonneg"
+        ),
+        db.CheckConstraint(
+            "in_transit_quantity >= 0", name="ck_center_inv_transit_nonneg"
+        ),
     )
 
     @property
@@ -214,6 +238,7 @@ class CenterInventory(db.Model):
     def to_dict(self) -> dict:
         avail = self.available_quantity
         reorder = int(self.reorder_level or 0)
+        quarantined = int(self.quarantined_quantity or 0)
         return {
             "id": self.id,
             "fulfillment_center_id": self.fulfillment_center_id,
@@ -226,6 +251,10 @@ class CenterInventory(db.Model):
             "stock_quantity": int(self.stock_quantity or 0),
             "reserved_quantity": int(self.reserved_quantity or 0),
             "allocated_quantity": int(self.allocated_quantity or 0),
+            "damaged_quantity": int(self.damaged_quantity or 0),
+            "quarantined_quantity": quarantined,
+            "physical_total": int(self.stock_quantity or 0) + quarantined,
+            "in_transit_quantity": int(self.in_transit_quantity or 0),
             "available_quantity": avail,
             "reorder_level": reorder,
             "is_low_stock": avail <= reorder,
@@ -320,7 +349,9 @@ class PurchaseOrder(db.Model):
         index=True,
     )
     quantity = db.Column(db.Integer, nullable=False)
+    received_quantity = db.Column(db.Integer, nullable=False, default=0)
     unit_cost = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    expected_delivery_date = db.Column(db.Date, nullable=True)
     status = db.Column(db.String(30), nullable=False, default="Draft", index=True)
     notes = db.Column(db.String(300), nullable=True)
     created_by_user_id = db.Column(
@@ -328,8 +359,14 @@ class PurchaseOrder(db.Model):
         db.ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    approved_by_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
     received_at = db.Column(db.DateTime, nullable=True)
 
@@ -339,20 +376,32 @@ class PurchaseOrder(db.Model):
 
     __table_args__ = (
         db.CheckConstraint("quantity > 0", name="ck_po_qty_pos"),
+        db.CheckConstraint("received_quantity >= 0", name="ck_po_rec_nonneg"),
         db.CheckConstraint("unit_cost >= 0", name="ck_po_cost_nonneg"),
     )
 
     def to_dict(self) -> dict:
+        qty = int(self.quantity)
+        rec = int(self.received_quantity or 0)
         return {
             "id": self.id,
             "po_number": self.po_number,
             "supplier_id": self.supplier_id,
+            "supplier_name": self.supplier.name if self.supplier else "",
             "fulfillment_center_id": self.fulfillment_center_id,
+            "fulfillment_center_name": self.fulfillment_center.name if self.fulfillment_center else "",
             "product_id": self.product_id,
-            "quantity": int(self.quantity),
+            "product_name": self.product.name if self.product else "",
+            "quantity": qty,
+            "received_quantity": rec,
+            "outstanding_quantity": max(0, qty - rec),
             "unit_cost": float(self.unit_cost or 0),
+            "total_cost": round(float(self.unit_cost or 0) * qty, 2),
+            "expected_delivery_date": self.expected_delivery_date.isoformat() if self.expected_delivery_date else None,
             "status": self.status,
             "notes": self.notes or "",
+            "approved_by_user_id": self.approved_by_user_id,
+            "approved_at": self.approved_at.isoformat() if self.approved_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "received_at": self.received_at.isoformat() if self.received_at else None,
         }
@@ -375,10 +424,13 @@ class StockMovement(db.Model):
         index=True,
     )
     change_amount = db.Column(db.Integer, nullable=False)
+    previous_quantity = db.Column(db.Integer, nullable=True)
+    new_quantity = db.Column(db.Integer, nullable=True)
     balance_after = db.Column(db.Integer, nullable=False)
     movement_type = db.Column(db.String(40), nullable=False, index=True)
     reference_type = db.Column(db.String(40), nullable=True)
     reference_id = db.Column(db.String(60), nullable=True)
+    reason = db.Column(db.String(255), nullable=True)
     notes = db.Column(db.String(255), nullable=True)
     created_by_user_id = db.Column(
         db.Integer,
@@ -386,22 +438,29 @@ class StockMovement(db.Model):
         nullable=True,
     )
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
 
     product = db.relationship("Product")
+    fulfillment_center = db.relationship("FulfillmentCenter")
 
     def to_dict(self) -> dict:
         return {
             "id": self.id,
             "product_id": self.product_id,
+            "product_name": self.product.name if self.product else "",
             "fulfillment_center_id": self.fulfillment_center_id,
+            "fulfillment_center_code": self.fulfillment_center.code if self.fulfillment_center else "GLOBAL",
             "change_amount": int(self.change_amount),
+            "previous_quantity": self.previous_quantity,
+            "new_quantity": self.new_quantity,
             "balance_after": int(self.balance_after),
             "movement_type": self.movement_type,
             "reference_type": self.reference_type or "",
             "reference_id": self.reference_id or "",
+            "reason": self.reason or "",
             "notes": self.notes or "",
+            "created_by_user_id": self.created_by_user_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

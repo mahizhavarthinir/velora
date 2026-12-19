@@ -376,6 +376,8 @@ def api_admin_fulfillment_centers():
     if FulfillmentCenter.query.filter_by(code=code).first():
         return jsonify({"error": f"Fulfilment centre code '{code}' already exists."}), 409
 
+    cap_raw = data.get("capacity_units")
+    cap_units = int(cap_raw) if cap_raw not in (None, "") and str(cap_raw).isdigit() else None
     center = FulfillmentCenter(
         code=code[:40],
         name=name[:140],
@@ -386,6 +388,7 @@ def api_admin_fulfillment_centers():
         contact_phone=(data.get("contact_phone") or "").strip()[:40] or None,
         contact_email=(data.get("contact_email") or "").strip()[:180] or None,
         operating_hours=(data.get("operating_hours") or "07:00 - 22:00").strip()[:120],
+        capacity_units=cap_units,
         supports_quick_commerce=bool(data.get("supports_quick_commerce", False)),
         is_active=bool(data.get("is_active", True)),
     )
@@ -429,6 +432,18 @@ def api_admin_update_fulfillment_center(center_id: int):
             setattr(center, field, val or None if field not in ("name", "city", "operating_hours") else val or "07:00 - 22:00")
     if "address" in data:
         center.address = (data.get("address") or "").strip() or None
+    if "capacity_units" in data:
+        cap_val = data.get("capacity_units")
+        if cap_val in (None, ""):
+            center.capacity_units = None
+        else:
+            try:
+                parsed_cap = int(cap_val)
+            except (TypeError, ValueError):
+                return jsonify({"error": "capacity_units must be a positive integer."}), 400
+            if parsed_cap < 0:
+                return jsonify({"error": "capacity_units cannot be negative."}), 400
+            center.capacity_units = parsed_cap
     if "supports_quick_commerce" in data:
         center.supports_quick_commerce = bool(data["supports_quick_commerce"])
     if "is_active" in data:
