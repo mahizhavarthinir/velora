@@ -19,7 +19,7 @@ class User(db.Model):
     session_version = db.Column(db.Integer, nullable=False, default=1)
     loyalty_points = db.Column(db.Integer, nullable=False, default=100)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
 
     orders = db.relationship(

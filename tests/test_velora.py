@@ -3539,6 +3539,329 @@ def test_41_phase10h_lifecycle_events_msg91_email_retries_and_admin_rbac(
     assert tpl_upd.get_json()["template"]["version"] == 2
 
 
+def test_42_phase10i_analytics_rbac_empty_state_financials_and_dates(
+    app, client, customer_client, admin_client
+):
+    """Phase 10I: RBAC, empty DB handling, financial math (gross/discounts/net/GST/refunds) & IST date filters."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from models.operations import DeliveryZone, FulfillmentCenter
+    from models.order import OrderItem, PaymentTransaction, RefundTransaction
+
+    with app.app_context():
+        fc = FulfillmentCenter(code="BLR-10I", name="BLR 10I Hub", city="Bengaluru", postal_code="560001", is_active=True)
+        db.session.add(fc)
+        db.session.flush()
+        dp_res = admin_client.post(
+            "/api/admin/delivery-partners",
+            json={"name": "Partner 10I", "phone": "+919876577771", "fulfillment_center_id": fc.id, "email": "dp10i@example.com", "password": "Partner#10I"},
+        )
+        assert dp_res.status_code in (200, 201)
+
+    dp_client = app.test_client()
+    assert dp_client.post("/api/login", json={"email": "dp10i@example.com", "password": "Partner#10I"}).status_code == 200
+
+    # 1. Strict RBAC on all analytics & export endpoints
+    for path in (
+        "/api/admin/analytics/overview",
+        "/api/admin/analytics/inventory",
+        "/api/admin/analytics/customers",
+        "/api/admin/analytics/export?type=sales",
+    ):
+        assert client.get(path).status_code == 401
+        assert customer_client.get(path).status_code == 403
+        assert dp_client.get(path).status_code == 403
+        assert admin_client.get(path).status_code == 200 or "export" in path
+
+    # 2. Empty DB state handles cleanly (no crashes, zeroes, null delivery stats)
+    empty = admin_client.get("/api/admin/analytics/overview").get_json()
+    assert empty["overview"]["total_orders"] == 0
+    assert empty["overview"]["gross_sales"] == 0.0
+    assert empty["overview"]["net_collected_revenue"] == 0.0
+    assert empty["sales_trend"] == []
+    assert empty["delivery_analytics"]["completion_rate_pct"] is None
+    assert empty["delivery_analytics"]["avg_delivery_hours"] is None
+
+    # 3. Date filter validation
+    assert admin_client.get("/api/admin/analytics/overview?preset=bogus").status_code == 400
+    assert admin_client.get("/api/admin/analytics/overview?preset=custom&date_from=2026-12-20&date_to=2026-12-01").status_code == 400
+    for pr in ("today", "yesterday", "last_7_days", "last_30_days", "this_month", "previous_month", "this_year"):
+        assert admin_client.get(f"/api/admin/analytics/overview?preset={pr}").status_code == 200
+
+    # 4. Known accounting fixtures: 1 active paid order (gross 2000, disc 200, tax 324, ship 50, total 2174, refund 400) + 1 cancelled + 1 failed
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        prod = Product.query.first()
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        o_active = Order(
+            order_number="VLR-10I-ACT",
+            user_id=cust.id,
+            customer_name="Aarav Mehta",
+            customer_email="customer@velora.com",
+            customer_phone="+919876500001",
+            subtotal_amount=Decimal("2000.00"),
+            discount_amount=Decimal("150.00"),
+            loyalty_discount=Decimal("50.00"),
+            gift_card_amount=Decimal("0.00"),
+            cgst_amount=Decimal("162.00"),
+            sgst_amount=Decimal("162.00"),
+            igst_amount=Decimal("0.00"),
+            total_tax_amount=Decimal("324.00"),
+            shipping_cost=Decimal("50.00"),
+            total_amount=Decimal("2174.00"),
+            total_refunded_amount=Decimal("400.00"),
+            shipping_address="MG Rd",
+            city="Bengaluru",
+            postal_code="560001",
+            payment_method="Razorpay (UPI)",
+            payment_status="Partially Refunded",
+            payment_gateway="razorpay",
+            status="Delivered",
+            created_at=now_naive,
+        )
+        o_cancelled = Order(
+            order_number="VLR-10I-CANC",
+            user_id=cust.id,
+            customer_name="Aarav Mehta",
+            customer_email="customer@velora.com",
+            customer_phone="+919876500001",
+            subtotal_amount=Decimal("999.00"),
+            total_amount=Decimal("999.00"),
+            shipping_address="MG Rd",
+            city="Bengaluru",
+            postal_code="560001",
+            payment_method="COD",
+            payment_status="Cancelled",
+            status="Cancelled",
+            created_at=now_naive,
+        )
+        o_failed = Order(
+            order_number="VLR-10I-FAIL",
+            user_id=cust.id,
+            customer_name="Aarav Mehta",
+            customer_email="customer@velora.com",
+            customer_phone="+919876500001",
+            subtotal_amount=Decimal("500.00"),
+            total_amount=Decimal("500.00"),
+            shipping_address="MG Rd",
+            city="Bengaluru",
+            postal_code="560001",
+            payment_method="Razorpay",
+            payment_status="Failed",
+            payment_gateway="razorpay",
+            status="Pending",
+            created_at=now_naive,
+        )
+        db.session.add_all([o_active, o_cancelled, o_failed])
+        db.session.flush()
+        db.session.add(
+            OrderItem(
+                order_id=o_active.id,
+                product_id=prod.id,
+                product_name=prod.name,
+                product_image=prod.image,
+                quantity=2,
+                price=Decimal("1000.00"),
+            )
+        )
+        db.session.add(
+            PaymentTransaction(
+                order_id=o_active.id,
+                user_id=cust.id,
+                gateway="razorpay",
+                amount=Decimal("2174.00"),
+                amount_paise=217400,
+                method="upi",
+                status="partially_refunded",
+                created_at=now_naive,
+            )
+        )
+        db.session.add(
+            PaymentTransaction(
+                order_id=o_failed.id,
+                user_id=cust.id,
+                gateway="razorpay",
+                amount=Decimal("500.00"),
+                amount_paise=50000,
+                method="card",
+                status="failed",
+                created_at=now_naive,
+            )
+        )
+        db.session.add(
+            RefundTransaction(
+                order_id=o_active.id,
+                user_id=cust.id,
+                refund_mode="razorpay",
+                refund_type="partial",
+                amount=Decimal("400.00"),
+                amount_paise=40000,
+                reason="Partial refund test",
+                provider_refund_id="rfnd_10i_400",
+                status="processed",
+                created_at=now_naive,
+            )
+        )
+        db.session.commit()
+
+    ov_res = admin_client.get("/api/admin/analytics/overview?preset=today")
+    assert ov_res.status_code == 200
+    ov = ov_res.get_json()["overview"]
+    assert ov["total_orders"] == 3
+    assert ov["active_orders"] == 1
+    assert ov["cancelled_orders"] == 1
+    assert ov["gross_sales"] == 2000.0
+    assert ov["discounts"] == 200.0
+    assert ov["net_sales"] == 1800.0
+    assert ov["tax_collected"] == 324.0
+    assert ov["cgst_total"] == 162.0
+    assert ov["delivery_charges"] == 50.0
+    assert ov["captured_payments"] == 2174.0
+    assert ov["refund_amounts"] == 400.0
+    assert ov["net_collected_revenue"] == 1774.0
+
+    # Previous month range excludes today's orders cleanly
+    prev_m = admin_client.get("/api/admin/analytics/overview?preset=previous_month").get_json()
+    assert prev_m["overview"]["total_orders"] == 0
+    assert prev_m["overview"]["gross_sales"] == 0.0
+
+
+def test_43_phase10i_products_inventory_delivery_csv_exports_and_pagination(
+    app, client, customer_client, admin_client
+):
+    """Phase 10I: product/category/brand aggregation, pagination, delivery timestamps & formula-safe CSV exports."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from models.extras import AuditLog
+    from models.order import OrderItem
+    from services.analytics_service import sanitize_csv_cell
+
+    # Formula injection neutralization unit check
+    for dangerous in ("=CMD()", "+SUM(1,2)", "-1+1", "@AVG(A1)", "\t=2+2", "  =evil()"):
+        safe = sanitize_csv_cell(dangerous)
+        assert safe.startswith("'")
+
+    with app.app_context():
+        cust = User.query.filter_by(email="customer@velora.com").first()
+        # Create formula-injection-named product & extra customer for pagination
+        p_inj = Product(
+            name="=1+1 Formula Injection Gadget",
+            description="Security CSV test product",
+            image="/static/images/prod-headphones.jpg",
+            category="Electronics",
+            brand="@BrandFormula",
+            price=Decimal("1500.00"),
+            stock=0,
+        )
+        cust2 = User(
+            name="+Second Customer",
+            email="second10i@example.com",
+            mobile_number="+919876566661",
+            role="customer",
+            is_active=True,
+        )
+        cust2.set_password("Second#10I")
+        db.session.add_all([p_inj, cust2])
+        db.session.flush()
+
+        t_start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=6)
+        t_end = t_start + timedelta(hours=4)
+        ord_deliv = Order(
+            order_number="VLR-10I-DEL",
+            user_id=cust.id,
+            customer_name="=CMD|'/C calc'!A0",
+            customer_email="customer@velora.com",
+            customer_phone="+919876500001",
+            subtotal_amount=Decimal("1500.00"),
+            total_amount=Decimal("1500.00"),
+            shipping_address="Street Hidden",
+            city="Delhi",
+            postal_code="110001",
+            payment_method="COD",
+            payment_status="Demo Paid",
+            status="Delivered",
+            assigned_at=t_start,
+            delivered_at=t_end,
+            created_at=t_start,
+        )
+        # Dispatched order missing delivered_at -> ignored cleanly in avg hours
+        ord_nodel = Order(
+            order_number="VLR-10I-NODEL",
+            user_id=cust2.id,
+            customer_name="+Second Customer",
+            customer_email="second10i@example.com",
+            customer_phone="+919876566661",
+            subtotal_amount=Decimal("800.00"),
+            total_amount=Decimal("800.00"),
+            shipping_address="Secret Road",
+            city="Mumbai",
+            postal_code="400001",
+            payment_method="COD",
+            payment_status="Demo Paid",
+            status="Delivered",
+            assigned_at=t_start,
+            delivered_at=None,
+            created_at=t_start,
+        )
+        db.session.add_all([ord_deliv, ord_nodel])
+        db.session.flush()
+        db.session.add(
+            OrderItem(
+                order_id=ord_deliv.id,
+                product_id=p_inj.id,
+                product_name=p_inj.name,
+                product_image=p_inj.image,
+                quantity=3,
+                price=Decimal("500.00"),
+            )
+        )
+        db.session.commit()
+
+    ov = admin_client.get("/api/admin/analytics/overview?preset=last_7_days").get_json()
+    assert len(ov["product_analytics"]["best_selling"]) >= 1
+    assert ov["product_analytics"]["best_selling"][0]["units_sold"] >= 3
+    assert len(ov["product_analytics"]["lowest_selling"]) >= 1
+    assert len(ov["product_analytics"]["category_sales"]) >= 1
+    assert len(ov["product_analytics"]["brand_sales"]) >= 1
+    assert ov["product_analytics"]["inventory"]["out_of_stock_count"] >= 1
+    # Delivery hours reflects ONLY exact timestamped order (4.0 hrs), never invented for ord_nodel!
+    assert ov["delivery_analytics"]["timestamped_deliveries"] == 1
+    assert abs(ov["delivery_analytics"]["avg_delivery_hours"] - 4.0) < 0.05
+
+    # Pagination checks on Inventory & Customers
+    inv_p1 = admin_client.get("/api/admin/analytics/inventory?filter=all&page=1&per_page=5").get_json()
+    inv_p2 = admin_client.get("/api/admin/analytics/inventory?filter=all&page=2&per_page=5").get_json()
+    assert len(inv_p1["items"]) == 5 and len(inv_p2["items"]) == 5
+    assert {x["id"] for x in inv_p1["items"]}.isdisjoint({x["id"] for x in inv_p2["items"]})
+    out_inv = admin_client.get("/api/admin/analytics/inventory?filter=out&page=1&per_page=20").get_json()
+    assert any(x["stock"] == 0 for x in out_inv["items"])
+
+    c_p1 = admin_client.get("/api/admin/analytics/customers?page=1&per_page=1").get_json()
+    c_p2 = admin_client.get("/api/admin/analytics/customers?page=2&per_page=1").get_json()
+    assert c_p1["total"] >= 2
+    assert c_p1["customers"][0]["user_id"] != c_p2["customers"][0]["user_id"]
+
+    # CSV exports correctness, formula injection neutralization, PII safety & AuditLog
+    for rep in ("sales", "orders", "products", "inventory", "refunds", "customers"):
+        ex = admin_client.get(f"/api/admin/analytics/export?type={rep}&preset=last_7_days")
+        assert ex.status_code == 200
+        assert "text/csv" in ex.content_type
+        csv_body = ex.get_data(as_text=True)
+        assert "Street Hidden" not in csv_body
+        assert "Secret Road" not in csv_body
+        assert "customer@velora.com" not in csv_body
+        if rep == "orders":
+            assert "'=CMD|'/C calc'!A0" in csv_body
+        if rep == "products":
+            assert "'=1+1 Formula Injection Gadget" in csv_body
+            assert "'@BrandFormula" in csv_body
+
+    with app.app_context():
+        assert AuditLog.query.filter_by(action="analytics_csv_exported").count() >= 6
+
+
+
 
 
 

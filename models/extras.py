@@ -353,10 +353,10 @@ class ReturnRequest(db.Model):
     )
     requested_refund_amount = db.Column(db.Numeric(10, 2), nullable=True)
     approved_refund_amount = db.Column(db.Numeric(10, 2), nullable=True)
-    status = db.Column(db.String(30), nullable=False, default="Requested")
+    status = db.Column(db.String(30), nullable=False, default="Requested", index=True)
     admin_notes = db.Column(db.String(255), nullable=True)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
     updated_at = db.Column(
         db.DateTime,

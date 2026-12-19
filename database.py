@@ -266,6 +266,23 @@ def _apply_incremental_migrations() -> None:
                     conn.execute(
                         text(f"CREATE {kind} `{idx_name}` ON `notifications` (`{col_name}`)")
                     )
+        if dialect == "mysql":
+            for tbl, idx_name, col_name in (
+                ("orders", "ix_orders_created_at", "created_at"),
+                ("payment_transactions", "ix_payment_transactions_created_at", "created_at"),
+                ("refund_transactions", "ix_refund_transactions_created_at", "created_at"),
+                ("return_requests", "ix_return_requests_created_at", "created_at"),
+                ("return_requests", "ix_return_requests_status", "status"),
+                ("users", "ix_users_created_at", "created_at"),
+            ):
+                if tbl in existing_tables:
+                    cur_idxs = {
+                        idx.get("name") for idx in inspector.get_indexes(tbl) if idx.get("name")
+                    }
+                    if idx_name not in cur_idxs:
+                        conn.execute(
+                            text(f"CREATE INDEX `{idx_name}` ON `{tbl}` (`{col_name}`)")
+                        )
 
 
 def init_db_and_seed() -> None:

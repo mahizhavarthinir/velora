@@ -3,7 +3,7 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, Response, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
 from models.extras import AuditLog, CancellationRequest, Coupon, Notification, RETURN_STATUSES, ReturnPolicy, ReturnRequest, Review, SmsLog
@@ -1217,3 +1217,78 @@ def api_admin_notification_templates():
         actor_user=get_current_user(),
     )
     return jsonify({"message": f"Template '{tpl.event_type}' updated (v{tpl.version}).", "template": tpl.to_dict()}), 200
+
+
+# ----------------- Phase 10I Advanced Business Intelligence & Exports -----------------
+@admin_bp.route("/api/admin/analytics/overview", methods=["GET"])
+@admin_required
+def api_admin_analytics_overview():
+    from services.analytics_service import AnalyticsValidationError, get_full_admin_analytics
+
+    preset = request.args.get("preset")
+    date_from = request.args.get("date_from")
+    date_to = request.args.get("date_to")
+    try:
+        payload = get_full_admin_analytics(preset=preset, date_from=date_from, date_to=date_to)
+    except AnalyticsValidationError as err:
+        return jsonify({"error": err.message}), err.status_code
+    return jsonify(payload), 200
+
+
+@admin_bp.route("/api/admin/analytics/inventory", methods=["GET"])
+@admin_required
+def api_admin_analytics_inventory():
+    from services.analytics_service import get_paginated_inventory_report
+
+    stock_filter = request.args.get("filter") or "all"
+    try:
+        page = int(request.args.get("page", 1))
+        per_page = int(request.args.get("per_page", 20))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid pagination parameter."}), 400
+    return jsonify(
+        get_paginated_inventory_report(stock_filter=stock_filter, page=page, per_page=per_page)
+    ), 200
+
+
+@admin_bp.route("/api/admin/analytics/customers", methods=["GET"])
+@admin_required
+def api_admin_analytics_customers():
+    from services.analytics_service import get_paginated_customer_summary
+
+    try:
+        page = int(request.args.get("page", 1))
+        per_page = int(request.args.get("per_page", 20))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid pagination parameter."}), 400
+    return jsonify(get_paginated_customer_summary(page=page, per_page=per_page)), 200
+
+
+@admin_bp.route("/api/admin/analytics/export", methods=["GET"])
+@admin_required
+def api_admin_analytics_export():
+    from services.analytics_service import AnalyticsValidationError, generate_csv_export
+
+    report_type = request.args.get("type") or "sales"
+    preset = request.args.get("preset")
+    date_from = request.args.get("date_from")
+    date_to = request.args.get("date_to")
+    try:
+        csv_text, fname = generate_csv_export(
+            report_type=report_type, preset=preset, date_from=date_from, date_to=date_to
+        )
+    except AnalyticsValidationError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="analytics_csv_exported",
+        target_type="analytics_report",
+        target_id=report_type,
+        details=f"preset={preset or 'all'} from={date_from or '-'} to={date_to or '-'}",
+        actor_user=get_current_user(),
+    )
+    return Response(
+        csv_text,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

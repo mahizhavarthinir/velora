@@ -105,4 +105,129 @@
     </div>
   </div>
 </div>
+
+<!-- Phase 10I Advanced Business Intelligence & CSV Reports -->
+<section id="biAnalyticsSection" style="margin-top:28px;">
+  <div class="table-card" style="padding:18px 20px; margin-bottom:20px;">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:14px; flex-wrap:wrap;">
+      <div>
+        <span class="section__eyebrow" style="margin-bottom:4px;">Business Intelligence</span>
+        <h2 style="font-size:1.25rem; font-weight:800; margin:0;">Financial, Product, Delivery &amp; Payment Analytics</h2>
+        <div id="biCadenceBanner" style="font-size:0.8rem; color:var(--muted); margin-top:4px;">Loading IST cadence summary...</div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <select id="biPresetSelect" class="select" style="width:175px;">
+          <option value="all">All Time</option>
+          <option value="today">Today (IST)</option>
+          <option value="yesterday">Yesterday</option>
+          <option value="last_7_days" selected>Last 7 Days</option>
+          <option value="last_30_days">Last 30 Days</option>
+          <option value="this_month">This Month</option>
+          <option value="previous_month">Previous Month</option>
+          <option value="this_year">This Year</option>
+          <option value="custom">Custom Range</option>
+        </select>
+        <div id="biCustomDatesWrap" style="display:none; gap:6px; align-items:center;">
+          <input type="date" id="biDateFrom" class="input" style="padding:6px 10px;">
+          <span style="font-size:0.8rem; color:var(--muted);">to</span>
+          <input type="date" id="biDateTo" class="input" style="padding:6px 10px;">
+        </div>
+        <button type="button" id="biApplyBtn" class="btn btn--primary btn--sm">Apply</button>
+      </div>
+    </div>
+
+    <div id="biErrorBanner" style="display:none; margin-top:12px; padding:10px 12px; border-radius:8px; background:#FEE2E2; color:#991B1B; font-size:0.84rem; font-weight:600;"></div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+      <span style="font-size:0.78rem; font-weight:700; color:var(--muted); align-self:center;">CSV EXPORTS (Formula-Safe):</span>
+      <a href="/api/admin/analytics/export?type=sales" class="btn btn--outline btn--sm js-bi-export-btn" data-type="sales">Sales CSV</a>
+      <a href="/api/admin/analytics/export?type=orders" class="btn btn--outline btn--sm js-bi-export-btn" data-type="orders">Orders CSV</a>
+      <a href="/api/admin/analytics/export?type=products" class="btn btn--outline btn--sm js-bi-export-btn" data-type="products">Products CSV</a>
+      <a href="/api/admin/analytics/export?type=inventory" class="btn btn--outline btn--sm js-bi-export-btn" data-type="inventory">Inventory CSV</a>
+      <a href="/api/admin/analytics/export?type=refunds" class="btn btn--outline btn--sm js-bi-export-btn" data-type="refunds">Refunds CSV</a>
+      <a href="/api/admin/analytics/export?type=customers" class="btn btn--outline btn--sm js-bi-export-btn" data-type="customers">Customers CSV</a>
+    </div>
+  </div>
+
+  <div id="biFinanceCards" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(185px, 1fr)); gap:12px; margin-bottom:20px;"></div>
+
+  <div id="biOpsSummary" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; margin-bottom:20px;"></div>
+
+  <div class="admin-grid-2" style="margin-bottom:20px;">
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Net Sales Trend</h3>
+      <div id="biSalesTrendChart"></div>
+    </div>
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Category-Wise Sales</h3>
+      <div id="biCategoryChart"></div>
+    </div>
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Order Status Distribution</h3>
+      <div id="biOrderStatusChart"></div>
+    </div>
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Payment Status Breakdown</h3>
+      <div id="biPaymentStatusChart"></div>
+    </div>
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Refund Trend</h3>
+      <div id="biRefundTrendChart"></div>
+    </div>
+    <div class="table-card" style="padding:18px;">
+      <h3 style="font-size:1rem; font-weight:800; margin-bottom:10px;">Customer Growth</h3>
+      <div id="biCustomerGrowthChart"></div>
+    </div>
+  </div>
+
+  <div class="admin-grid-2" style="margin-bottom:20px;">
+    <div class="table-card">
+      <div class="table-card__header"><h3 style="font-size:1rem; font-weight:800;">Best-Selling Products</h3></div>
+      <div class="table-wrap">
+        <table class="data-table"><thead><tr><th>Product</th><th>Units</th><th>Revenue</th></tr></thead><tbody id="biBestSellingBody"></tbody></table>
+      </div>
+    </div>
+    <div class="table-card">
+      <div class="table-card__header"><h3 style="font-size:1rem; font-weight:800;">Lowest-Selling Products</h3></div>
+      <div class="table-wrap">
+        <table class="data-table"><thead><tr><th>Product</th><th>Units Sold</th><th>Stock</th></tr></thead><tbody id="biLowestSellingBody"></tbody></table>
+      </div>
+    </div>
+  </div>
+
+  <div class="admin-grid-2">
+    <div class="table-card">
+      <div class="table-card__header">
+        <h3 style="font-size:1rem; font-weight:800;">Paginated Inventory Ledger</h3>
+        <select id="biInvFilter" class="select" style="width:140px;">
+          <option value="all">All Stock</option>
+          <option value="low">Low (&le;5)</option>
+          <option value="out">Out of Stock</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table"><thead><tr><th>Product</th><th>Category</th><th>Stock</th><th>Reserved</th><th>Quarantine</th></tr></thead><tbody id="biInventoryBody"></tbody></table>
+      </div>
+      <div style="padding:10px 14px; display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border); font-size:0.8rem;">
+        <span id="biInvPageLbl">Page 1</span>
+        <div style="display:flex; gap:6px;"><button type="button" id="biInvPrev" class="btn btn--outline btn--sm">Prev</button><button type="button" id="biInvNext" class="btn btn--outline btn--sm">Next</button></div>
+      </div>
+    </div>
+
+    <div class="table-card">
+      <div class="table-card__header"><h3 style="font-size:1rem; font-weight:800;">Customer Purchase Value (Privacy-Safe)</h3></div>
+      <div class="table-wrap">
+        <table class="data-table"><thead><tr><th>Customer</th><th>Orders</th><th>Total Spend</th></tr></thead><tbody id="biCustomersBody"></tbody></table>
+      </div>
+      <div style="padding:10px 14px; display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border); font-size:0.8rem;">
+        <span id="biCustPageLbl">Page 1</span>
+        <div style="display:flex; gap:6px;"><button type="button" id="biCustPrev" class="btn btn--outline btn--sm">Prev</button><button type="button" id="biCustNext" class="btn btn--outline btn--sm">Next</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin_analytics.js') }}"></script>
 {% endblock %}

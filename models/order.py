@@ -86,7 +86,7 @@ class Order(db.Model):
     idempotency_key = db.Column(db.String(120), unique=True, nullable=True, index=True)
     status = db.Column(db.String(30), nullable=False, default="Pending", index=True)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
 
     user = db.relationship("User", back_populates="orders")
@@ -312,7 +312,7 @@ class PaymentTransaction(db.Model):
     captured_at = db.Column(db.DateTime, nullable=True)
     refunded_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
     updated_at = db.Column(
         db.DateTime,
@@ -408,7 +408,7 @@ class RefundTransaction(db.Model):
     )
     processed_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(
-        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
     updated_at = db.Column(
         db.DateTime,
