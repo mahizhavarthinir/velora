@@ -4154,8 +4154,10 @@ def test_46_phase10k_production_config_proxy_health_errors_and_diagnostics(app, 
         "TESTING": ProductionConfig.TESTING,
         "ALLOW_DEMO_CHECKOUT": ProductionConfig.ALLOW_DEMO_CHECKOUT,
         "SESSION_COOKIE_SECURE": ProductionConfig.SESSION_COOKIE_SECURE,
+        "REMEMBER_COOKIE_SECURE": ProductionConfig.REMEMBER_COOKIE_SECURE,
         "PAYMENT_MODE": ProductionConfig.PAYMENT_MODE,
         "ALLOW_RAZORPAY_LIVE_MODE": ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE,
+        "TRUST_PROXY_COUNT": ProductionConfig.TRUST_PROXY_COUNT,
         "SQLALCHEMY_DATABASE_URI": ProductionConfig.SQLALCHEMY_DATABASE_URI,
         "SQLALCHEMY_ENGINE_OPTIONS": ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS,
     }
@@ -4184,22 +4186,41 @@ def test_46_phase10k_production_config_proxy_health_errors_and_diagnostics(app, 
             create_app("production")
         ProductionConfig.SESSION_COOKIE_SECURE = True
 
+        ProductionConfig.REMEMBER_COOKIE_SECURE = False
+        with pytest.raises(RuntimeError, match="REMEMBER_COOKIE_SECURE"):
+            create_app("production")
+        ProductionConfig.REMEMBER_COOKIE_SECURE = True
+
         ProductionConfig.PAYMENT_MODE = "live"
         ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE = False
         with pytest.raises(RuntimeError, match="ALLOW_RAZORPAY_LIVE_MODE"):
             create_app("production")
+        ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE = True
+        with pytest.raises(RuntimeError, match="live Razorpay keys"):
+            create_app("production")
+        ProductionConfig.ALLOW_RAZORPAY_LIVE_MODE = False
         ProductionConfig.PAYMENT_MODE = "test"
+
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+        with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+            create_app("production")
+
+        monkeypatch.setenv("ADMIN_PASSWORD", "Admin@Velora2026")
+        with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+            create_app("production")
 
         monkeypatch.setenv("ADMIN_PASSWORD", "admin123")
         with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
             create_app("production")
-        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
 
-        # Valid hardened ProductionConfig passes startup cleanly
+        monkeypatch.setenv("ADMIN_PASSWORD", "HardenedProdAdmin!2026#91")
+        # Valid hardened ProductionConfig passes startup cleanly and keeps proxy trust off unless configured
         prod_app = create_app("production")
         assert prod_app.debug is False
         assert prod_app.config["SESSION_COOKIE_SECURE"] is True
+        assert prod_app.config["REMEMBER_COOKIE_SECURE"] is True
         assert prod_app.config["ALLOW_DEMO_CHECKOUT"] is False
+        assert prod_app.config["TRUST_PROXY_COUNT"] == 0
     finally:
         for k, v in orig.items():
             setattr(ProductionConfig, k, v)

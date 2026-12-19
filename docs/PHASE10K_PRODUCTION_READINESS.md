@@ -10,8 +10,8 @@
 |---|---|---|
 | **Authentication & Sessions** | Verified | Bcrypt hashing (`models/user.py`), `session_version` invalidation (`services/auth_service.py`), `HttpOnly`, `SameSite=Lax`, `SESSION_COOKIE_SECURE=True` & `REMEMBER_COOKIE_SECURE=True` in `ProductionConfig`. |
 | **OTP & Password Reset** | Verified | HMAC-SHA256 hashed OTPs (`services/otp_service.py`), constant-time compare, 10-min expiry, cooldown/resend window bounds, attempt cap (`5`), generic anti-enumeration messages. |
-| **Proxy & Client IP Spoofing** | **Fixed** | Added Werkzeug `ProxyFix` gated by `TRUST_PROXY_COUNT` (`app.py`) and updated `get_client_ip()` (`services/security_service.py`) so `X-Forwarded-For` is ignored unless `TRUST_PROXY_COUNT > 0`. |
-| **Production Startup Fail-Closed** | **Hardened** | `create_app("production")` rejects default/short `SECRET_KEY`, `DEBUG=True`, `TESTING=True`, `ALLOW_DEMO_CHECKOUT=True`, insecure `SESSION_COOKIE_SECURE`, weak placeholder `ADMIN_PASSWORD`, and `PAYMENT_MODE=live` unless `ALLOW_RAZORPAY_LIVE_MODE=true`. |
+| **Proxy & Client IP Spoofing** | **Fixed** | Added Werkzeug `ProxyFix` gated by `TRUST_PROXY_COUNT` (`0` by default in `Config` & `ProductionConfig`, enabled only deliberately) and updated `get_client_ip()` (`services/security_service.py`) so `X-Forwarded-For` is ignored unless `TRUST_PROXY_COUNT > 0`. |
+| **Production Startup Fail-Closed** | **Hardened** | `create_app("production")` rejects default/short `SECRET_KEY`, `DEBUG=True`, `TESTING=True`, `ALLOW_DEMO_CHECKOUT=True`, insecure `SESSION_COOKIE_SECURE`/`REMEMBER_COOKIE_SECURE`, missing/default/weak `ADMIN_PASSWORD`, and `PAYMENT_MODE=live` unless `ALLOW_RAZORPAY_LIVE_MODE=true` alongside live Razorpay keys & webhook secret. |
 | **CSRF & Security Headers** | Verified | Per-session `X-CSRF-Token` validation (`CSRF_EXEMPT_PREFIXES=('/api/webhooks/',)`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, HSTS (under HTTPS), CSP, plus `Cache-Control: no-store, private` on auth/admin/order/payment APIs. |
 | **SQL Injection & XSS** | Verified | Parameterized SQLAlchemy ORM queries; `VeloraUI.escapeHtml()` & Jinja autoescaping across storefront/admin templates; CSV formula injection sanitization (`sanitize_csv_cell()`). |
 | **IDOR, RBAC & Privacy** | Verified | Strict `user_id` ownership on orders, invoices, cancellations, returns, refunds, addresses, notifications, and preferences; `@admin_required` & `@delivery_partner_required`; masked PII in logs/exports/admin consent tables; OTP/secrets scrubbed from outbox `payload_json`. |
@@ -28,6 +28,7 @@
 ---
 
 ## 3. Database Readiness, Backups & Recovery
+- **External Managed MySQL Requirement**: Render does not bundle managed MySQL; public deployment requires an external managed MySQL 8.0/8.4+ database (`utf8mb4`) over TLS (`DATABASE_URL` or `DB_*`), plus rollback procedures documented in [DEPLOYMENT.md](file:///c:/Users/Mahizhavarthini.R/ecommerce-website/docs/DEPLOYMENT.md).
 - Verified live MySQL 8.4.9 schema and indexes (`ix_orders_created_at`, `ix_payment_transactions_created_at`, `ix_refund_transactions_created_at`, `ix_return_requests_created_at`, `ix_users_created_at`, unique constraints, non-negative `CHECK` constraints).
 - Automated snapshot + non-destructive dry-run restore verified via [backup_db.py](file:///c:/Users/Mahizhavarthini.R/ecommerce-website/scripts/backup_db.py):
   - Pre-10K snapshot: `backups/velora_db_backup_20261219_171649.json` (`25` categories, `968` products, `2` orders, `6` users).

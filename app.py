@@ -46,18 +46,42 @@ def create_app(config_name: str | None = None) -> Flask:
             raise RuntimeError("Production startup blocked: DEBUG and TESTING must be disabled.")
         if bool(app.config.get("ALLOW_DEMO_CHECKOUT", False)):
             raise RuntimeError("Production startup blocked: ALLOW_DEMO_CHECKOUT must be False.")
-        if not bool(app.config.get("SESSION_COOKIE_SECURE", False)):
-            raise RuntimeError("Production startup blocked: SESSION_COOKIE_SECURE must be True.")
         if (
-            str(app.config.get("PAYMENT_MODE") or "").lower() == "live"
-            and not bool(app.config.get("ALLOW_RAZORPAY_LIVE_MODE", False))
+            not bool(app.config.get("SESSION_COOKIE_SECURE", False))
+            or not bool(app.config.get("REMEMBER_COOKIE_SECURE", False))
         ):
             raise RuntimeError(
-                "Production startup blocked: PAYMENT_MODE=live requires explicit ALLOW_RAZORPAY_LIVE_MODE=true."
+                "Production startup blocked: SESSION_COOKIE_SECURE and REMEMBER_COOKIE_SECURE must be True."
             )
+        if str(app.config.get("PAYMENT_MODE") or "").lower() == "live":
+            if (
+                not bool(app.config.get("ALLOW_RAZORPAY_LIVE_MODE", False))
+                or bool(app.config.get("ALLOW_DEMO_CHECKOUT", False))
+                or not str(app.config.get("RAZORPAY_KEY_ID") or "").strip().startswith("rzp_live_")
+                or not str(app.config.get("RAZORPAY_KEY_SECRET") or "").strip()
+                or not str(app.config.get("RAZORPAY_WEBHOOK_SECRET") or "").strip()
+            ):
+                raise RuntimeError(
+                    "Production startup blocked: PAYMENT_MODE=live requires ALLOW_RAZORPAY_LIVE_MODE=true, demo disabled, live Razorpay keys, and webhook secret."
+                )
         admin_pw = (os.getenv("ADMIN_PASSWORD") or "").strip()
-        if admin_pw in ("admin123", "Admin@123", "password", "123456"):
-            raise RuntimeError("Production startup blocked: weak placeholder ADMIN_PASSWORD detected.")
+        if (
+            not admin_pw
+            or len(admin_pw) < 10
+            or admin_pw.lower()
+            in (
+                "admin123",
+                "admin@123",
+                "admin@velora2026",
+                "password",
+                "123456",
+                "changeme",
+                "replace-with-strong-admin-password",
+            )
+        ):
+            raise RuntimeError(
+                "Production startup blocked: configure a strong non-default ADMIN_PASSWORD (>= 10 chars)."
+            )
 
     proxy_count = int(app.config.get("TRUST_PROXY_COUNT", 0) or 0)
     if proxy_count > 0:

@@ -122,7 +122,7 @@ class ProductionConfig(Config):
     REMEMBER_COOKIE_SECURE = True
     PREFERRED_URL_SCHEME = "https"
     SEND_FILE_MAX_AGE_DEFAULT = 3600
-    TRUST_PROXY_COUNT = int(os.getenv("TRUST_PROXY_COUNT", "1"))
+    TRUST_PROXY_COUNT = int(os.getenv("TRUST_PROXY_COUNT", "0"))
     ALLOW_DEMO_CHECKOUT = False
     ALLOW_RAZORPAY_LIVE_MODE = os.getenv("ALLOW_RAZORPAY_LIVE_MODE", "false").strip().lower() == "true"
 
