@@ -4520,3 +4520,53 @@ def test_48_phase11b_navigation_support_messaging_and_admin_inbox(
     with app.app_context():
         assert Notification.query.filter_by(category="support").count() >= 3
 
+
+def test_49_cloud_mysql_uri_ssl_and_idempotent_backup_migration(tmp_path, monkeypatch):
+    import json
+    from flask import Flask
+    from config import build_mysql_connect_args, build_mysql_uri
+    from database import db
+    from scripts.migrate_to_cloud_mysql import check_target_connection, migrate_backup_to_target
+
+    # 1. URL normalization & safe driver selection
+    monkeypatch.setenv("DATABASE_URL", "mysql://cloud_user:p%40ss@amsterdam.db.example:3306/velora_cloud")
+    assert build_mysql_uri() == "mysql+pymysql://cloud_user:p%40ss@amsterdam.db.example:3306/velora_cloud?charset=utf8mb4"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    # 2. SSL configuration variants
+    assert build_mysql_connect_args(ssl_mode="disabled")["ssl_disabled"] is True
+    req_args = build_mysql_connect_args(ssl_mode="required")
+    assert req_args["ssl"]["check_hostname"] is False
+    v_id = build_mysql_connect_args(ssl_mode="verify_identity", ssl_ca="/etc/ssl/ca.pem")
+    assert v_id["ssl"]["ca"] == "/etc/ssl/ca.pem" and v_id["ssl"]["check_hostname"] is True
+
+    # 3. Idempotent schema & full 48-table record migration from verified backup JSON into isolated DB
+    from pathlib import Path
+    real_backup = Path(__file__).resolve().parent.parent / "backups" / "velora_db_backup_20261219_211719.json"
+    assert real_backup.exists()
+
+    target_db = tmp_path / "cloud_sim.sqlite"
+    sim_app = Flask("sim_cloud")
+    sim_app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{target_db}"
+    sim_app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    db.init_app(sim_app)
+
+    res1 = migrate_backup_to_target(real_backup, app=sim_app)
+    assert res1["tables_verified"] >= 48
+    assert res1["final_counts"]["categories"] == 25
+    assert res1["final_counts"]["products"] == 968
+    assert res1["final_counts"]["orders"] == 3
+    assert res1["final_counts"]["users"] == 6
+
+    # Re-running migration does NOT duplicate records
+    res2 = migrate_backup_to_target(real_backup, app=sim_app, backup_target_dir=tmp_path / "pre")
+    assert res2["total_records_inserted"] == 0
+    assert res2["final_counts"]["categories"] == 25
+    assert res2["final_counts"]["products"] == 968
+    assert res2["pre_migration_backup"] is not None
+
+    status = check_target_connection(app=sim_app)
+    assert status["connected"] is True
+    assert status["core_counts"]["products"] == 968
+    assert status["core_counts"]["orders"] == 3
+

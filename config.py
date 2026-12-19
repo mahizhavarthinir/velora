@@ -9,18 +9,61 @@ load_dotenv(os.path.join(basedir, ".env"))
 
 def build_mysql_uri() -> str:
     """Build the MySQL SQLAlchemy connection URI from environment variables."""
-    explicit_url = os.getenv("DATABASE_URL")
+    explicit_url = (os.getenv("DATABASE_URL") or "").strip()
     if explicit_url:
+        if explicit_url.startswith("mysql://"):
+            explicit_url = "mysql+pymysql://" + explicit_url[len("mysql://"):]
+        if explicit_url.startswith("mysql+pymysql://") and "charset=" not in explicit_url:
+            sep = "&" if "?" in explicit_url else "?"
+            explicit_url = f"{explicit_url}{sep}charset=utf8mb4"
         return explicit_url
 
     db_user = quote_plus(os.getenv("DB_USER", "root"))
     db_password = quote_plus(os.getenv("DB_PASSWORD", ""))
-    db_host = os.getenv("DB_HOST", "127.0.0.1")
-    db_port = os.getenv("DB_PORT", "3306")
-    db_name = os.getenv("DB_NAME", "velora_db")
+    db_host = (os.getenv("DB_HOST", "127.0.0.1") or "127.0.0.1").strip()
+    db_port = (os.getenv("DB_PORT", "3306") or "3306").strip()
+    db_name = (os.getenv("DB_NAME", "velora_db") or "velora_db").strip()
 
     auth = f"{db_user}:{db_password}" if db_password else db_user
     return f"mysql+pymysql://{auth}@{db_host}:{db_port}/{db_name}?charset=utf8mb4"
+
+
+def build_mysql_connect_args(
+    ssl_mode: str | None = None,
+    ssl_ca: str | None = None,
+) -> dict:
+    """Build PyMySQL timeout and optional TLS/SSL connection arguments cleanly."""
+    args: dict = {
+        "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "10")),
+        "read_timeout": int(os.getenv("DB_READ_TIMEOUT", "30")),
+        "write_timeout": int(os.getenv("DB_WRITE_TIMEOUT", "30")),
+    }
+    mode = (ssl_mode if ssl_mode is not None else os.getenv("DB_SSL_MODE", "")).strip().lower()
+    ca_path = (ssl_ca if ssl_ca is not None else os.getenv("DB_SSL_CA", "")).strip()
+
+    if mode in ("disabled", "disable", "false", "0"):
+        args["ssl_disabled"] = True
+    elif mode in ("verify_identity", "verify-identity"):
+        ssl_cfg: dict = {"verify_mode": True, "check_hostname": True}
+        if ca_path:
+            ssl_cfg["ca"] = ca_path
+        args["ssl"] = ssl_cfg
+    elif mode in ("verify_ca", "verify-ca"):
+        ssl_cfg = {"verify_mode": True, "check_hostname": False}
+        if ca_path:
+            ssl_cfg["ca"] = ca_path
+        args["ssl"] = ssl_cfg
+    elif mode in ("required", "require", "true", "1"):
+        ssl_cfg = {"check_hostname": False}
+        if ca_path:
+            ssl_cfg["ca"] = ca_path
+            ssl_cfg["verify_mode"] = True
+        else:
+            ssl_cfg["verify_mode"] = False
+        args["ssl"] = ssl_cfg
+    elif ca_path:
+        args["ssl"] = {"ca": ca_path, "verify_mode": True, "check_hostname": False}
+    return args
 
 
 class Config:
@@ -35,11 +78,7 @@ class Config:
             "pool_recycle": 280,
             "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
             "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
-            "connect_args": {
-                "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "10")),
-                "read_timeout": int(os.getenv("DB_READ_TIMEOUT", "30")),
-                "write_timeout": int(os.getenv("DB_WRITE_TIMEOUT", "30")),
-            },
+            "connect_args": build_mysql_connect_args(),
         }
         if SQLALCHEMY_DATABASE_URI.startswith("mysql")
         else {"pool_pre_ping": True}
