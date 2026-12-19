@@ -537,3 +537,88 @@ class DeliveryAttempt(db.Model):
             "proof_code": self.proof_code or "",
             "attempted_at": self.attempted_at.isoformat() if self.attempted_at else None,
         }
+
+
+class StoreTaxSetting(db.Model):
+    __tablename__ = "tax_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    seller_state = db.Column(db.String(80), nullable=False, default="Karnataka")
+    seller_gstin = db.Column(db.String(30), nullable=True)
+    default_gst_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0.00)
+    prices_tax_inclusive = db.Column(db.Boolean, nullable=False, default=True)
+    reservation_ttl_minutes = db.Column(db.Integer, nullable=False, default=15)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "seller_state": self.seller_state or "Karnataka",
+            "seller_gstin": self.seller_gstin or "",
+            "default_gst_rate": float(self.default_gst_rate or 0),
+            "prices_tax_inclusive": bool(self.prices_tax_inclusive),
+            "reservation_ttl_minutes": int(self.reservation_ttl_minutes or 15),
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class InventoryReservation(db.Model):
+    __tablename__ = "inventory_reservations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id = db.Column(
+        db.Integer,
+        db.ForeignKey("products.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    variant_id = db.Column(
+        db.Integer,
+        db.ForeignKey("product_variants.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    fulfillment_center_id = db.Column(
+        db.Integer,
+        db.ForeignKey("fulfillment_centers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    quantity = db.Column(db.Integer, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="reserved", index=True)
+    expires_at = db.Column(db.DateTime, nullable=True, index=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        db.CheckConstraint("quantity > 0", name="ck_inv_res_qty_pos"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "product_id": self.product_id,
+            "variant_id": self.variant_id,
+            "fulfillment_center_id": self.fulfillment_center_id,
+            "quantity": int(self.quantity),
+            "status": self.status,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }

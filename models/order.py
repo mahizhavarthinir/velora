@@ -38,7 +38,14 @@ class Order(db.Model):
     total_amount = db.Column(db.Numeric(10, 2), nullable=False)
     shipping_address = db.Column(db.Text, nullable=False)
     city = db.Column(db.String(100), nullable=False)
+    shipping_state = db.Column(db.String(80), nullable=True)
+    seller_state = db.Column(db.String(80), nullable=True)
     postal_code = db.Column(db.String(20), nullable=False)
+    taxable_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    cgst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    sgst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    igst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    total_tax_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     delivery_date = db.Column(db.String(40), nullable=True)
     delivery_slot = db.Column(db.String(80), nullable=True)
     estimated_delivery = db.Column(db.String(60), nullable=True)
@@ -73,6 +80,9 @@ class Order(db.Model):
     delivered_at = db.Column(db.DateTime, nullable=True)
     delivery_proof_note = db.Column(db.String(255), nullable=True)
     inventory_finalized = db.Column(db.Boolean, nullable=False, default=False)
+    inventory_reservation_status = db.Column(db.String(30), nullable=False, default="none")
+    reservation_expires_at = db.Column(db.DateTime, nullable=True)
+    idempotency_key = db.Column(db.String(120), unique=True, nullable=True, index=True)
     status = db.Column(db.String(30), nullable=False, default="Pending", index=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
@@ -136,7 +146,19 @@ class Order(db.Model):
             "total_amount": float(self.total_amount),
             "shipping_address": self.shipping_address,
             "city": self.city,
+            "shipping_state": self.shipping_state or "",
+            "seller_state": self.seller_state or "",
             "postal_code": self.postal_code,
+            "taxable_amount": float(self.taxable_amount or 0),
+            "cgst_amount": float(self.cgst_amount or 0),
+            "sgst_amount": float(self.sgst_amount or 0),
+            "igst_amount": float(self.igst_amount or 0),
+            "total_tax_amount": float(self.total_tax_amount or 0),
+            "is_intra_state": bool(
+                self.seller_state
+                and self.shipping_state
+                and self.seller_state.strip().lower() == self.shipping_state.strip().lower()
+            ),
             "delivery_date": self.delivery_date or "",
             "delivery_slot": self.delivery_slot or "Standard Delivery (9 AM - 8 PM)",
             "estimated_delivery": self.estimated_delivery or "2-4 Business Days",
@@ -157,6 +179,9 @@ class Order(db.Model):
             "assigned_at": self.assigned_at.isoformat() if self.assigned_at else None,
             "delivered_at": self.delivered_at.isoformat() if self.delivered_at else None,
             "delivery_proof_note": self.delivery_proof_note or "",
+            "inventory_reservation_status": self.inventory_reservation_status or "none",
+            "reservation_expires_at": self.reservation_expires_at.isoformat() if self.reservation_expires_at else None,
+            "latest_payment": self.payments[0].to_dict() if self.payments else None,
             "status": self.status,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "items": [item.to_dict() for item in self.items],
@@ -191,6 +216,14 @@ class OrderItem(db.Model):
     )
     variant_sku = db.Column(db.String(80), nullable=True)
     selected_variant = db.Column(db.String(120), nullable=True)
+    hsn_code = db.Column(db.String(20), nullable=True)
+    gst_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0.00)
+    tax_inclusive = db.Column(db.Boolean, nullable=False, default=True)
+    taxable_value = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    cgst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    sgst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    igst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
+    tax_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     quantity = db.Column(db.Integer, nullable=False)
     price = db.Column(db.Numeric(10, 2), nullable=False)
 
@@ -212,6 +245,14 @@ class OrderItem(db.Model):
             "variant_id": self.variant_id,
             "variant_sku": self.variant_sku or "",
             "selected_variant": self.selected_variant or "Standard",
+            "hsn_code": self.hsn_code or "",
+            "gst_rate": float(self.gst_rate or 0),
+            "tax_inclusive": bool(self.tax_inclusive),
+            "taxable_value": float(self.taxable_value or 0),
+            "cgst_amount": float(self.cgst_amount or 0),
+            "sgst_amount": float(self.sgst_amount or 0),
+            "igst_amount": float(self.igst_amount or 0),
+            "tax_amount": float(self.tax_amount or 0),
             "quantity": self.quantity,
             "price": float(self.price),
             "line_total": round(float(self.price) * self.quantity, 2),

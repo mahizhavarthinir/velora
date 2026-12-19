@@ -39,6 +39,10 @@ def _apply_incremental_migrations() -> None:
             ("sku", "VARCHAR(60) NULL"),
             ("gtin_barcode", "VARCHAR(64) NULL"),
             ("country_of_origin", "VARCHAR(80) NULL"),
+            ("hsn_code", "VARCHAR(20) NULL"),
+            ("gst_rate", "DECIMAL(5, 2) NULL" if dialect == "mysql" else "NUMERIC(5, 2) NULL"),
+            ("tax_inclusive", bool_default_true),
+            ("reserved_stock", "INT NOT NULL DEFAULT 0"),
             ("verification_status", "VARCHAR(30) NOT NULL DEFAULT 'unverified'"),
             ("supplier_id", "INT NULL"),
             ("specifications", "TEXT NULL"),
@@ -100,8 +104,18 @@ def _apply_incremental_migrations() -> None:
             ("delivery_status", "VARCHAR(40) NULL"),
             ("assigned_at", "DATETIME NULL"),
             ("delivered_at", "DATETIME NULL"),
+            ("shipping_state", "VARCHAR(80) NULL"),
+            ("seller_state", "VARCHAR(80) NULL"),
+            ("taxable_amount", numeric_zero),
+            ("cgst_amount", numeric_zero),
+            ("sgst_amount", numeric_zero),
+            ("igst_amount", numeric_zero),
+            ("total_tax_amount", numeric_zero),
             ("delivery_proof_note", "VARCHAR(255) NULL"),
             ("inventory_finalized", bool_default_false),
+            ("inventory_reservation_status", "VARCHAR(30) NOT NULL DEFAULT 'none'"),
+            ("reservation_expires_at", "DATETIME NULL"),
+            ("idempotency_key", "VARCHAR(120) NULL"),
         ],
         "fulfillment_centers": [
             ("address", "TEXT NULL"),
@@ -126,6 +140,14 @@ def _apply_incremental_migrations() -> None:
             ("selected_variant", "VARCHAR(120) NULL"),
             ("variant_id", "INT NULL"),
             ("variant_sku", "VARCHAR(80) NULL"),
+            ("hsn_code", "VARCHAR(20) NULL"),
+            ("gst_rate", numeric_zero),
+            ("tax_inclusive", bool_default_true),
+            ("taxable_value", numeric_zero),
+            ("cgst_amount", numeric_zero),
+            ("sgst_amount", numeric_zero),
+            ("igst_amount", numeric_zero),
+            ("tax_amount", numeric_zero),
         ],
         "sms_logs": [
             ("dlt_pe_id", "VARCHAR(60) NULL"),
@@ -195,6 +217,14 @@ def _apply_incremental_migrations() -> None:
                         "CHECK (`role` IN ('customer', 'admin', 'delivery_partner'))"
                     )
                 )
+        if dialect == "mysql" and "orders" in existing_tables:
+            ord_indexes = {
+                idx.get("name") for idx in inspector.get_indexes("orders") if idx.get("name")
+            }
+            if "uq_orders_idempotency_key" not in ord_indexes and "ix_orders_idempotency_key" not in ord_indexes:
+                conn.execute(
+                    text("CREATE UNIQUE INDEX `uq_orders_idempotency_key` ON `orders` (`idempotency_key`)")
+                )
 
 
 def init_db_and_seed() -> None:
@@ -206,10 +236,12 @@ def init_db_and_seed() -> None:
         DeliveryPartner,
         DeliveryZone,
         FulfillmentCenter,
+        InventoryReservation,
         NewsletterSubscriber,
         OrderStatusHistory,
         PurchaseOrder,
         StockMovement,
+        StoreTaxSetting,
         Supplier,
     )
     from models.user import User

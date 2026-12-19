@@ -7,11 +7,12 @@ from flask import Blueprint, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
 from models.extras import AuditLog, Coupon, Notification, ReturnRequest, Review, SmsLog
+from models.operations import StoreTaxSetting
 from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction
 from models.product import Brand, Category, Product, ProductImage, ProductVariant
 from models.user import User
 from services.auth_service import admin_required, get_current_user
-from services.order_service import OrderError
+from services.order_service import OrderError, release_expired_reservations
 from services.otp_service import notify_order_sms_event
 from services.razorpay_service import (
     get_razorpay_config,
@@ -583,6 +584,15 @@ def api_admin_payments():
         customer = db.session.get(User, tx.user_id) if tx.user_id else None
         item["order_number"] = order.order_number if order else ""
         item["order_status"] = order.status if order else ""
+        item["subtotal_amount"] = float(order.subtotal_amount) if order else 0.0
+        item["discount_amount"] = float(order.discount_amount or 0) if order else 0.0
+        item["taxable_amount"] = float(order.taxable_amount or 0) if order else 0.0
+        item["cgst_amount"] = float(order.cgst_amount or 0) if order else 0.0
+        item["sgst_amount"] = float(order.sgst_amount or 0) if order else 0.0
+        item["igst_amount"] = float(order.igst_amount or 0) if order else 0.0
+        item["total_tax_amount"] = float(order.total_tax_amount or 0) if order else 0.0
+        item["shipping_cost"] = float(order.shipping_cost or 0) if order else 0.0
+        item["inventory_reservation_status"] = order.inventory_reservation_status if order else "none"
         item["customer_name"] = customer.name if customer else ""
         item["customer_email"] = customer.email if customer else ""
         if search:
@@ -649,6 +659,97 @@ def api_admin_reconcile_payment(tx_id: int):
 def api_admin_audit_logs():
     rows = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(200).all()
     return jsonify({"audit_logs": [r.to_dict() for r in rows]}), 200
+
+
+@admin_bp.route("/api/admin/tax-settings", methods=["GET", "PUT"])
+@admin_required
+def api_admin_tax_settings():
+    row = StoreTaxSetting.query.order_by(StoreTaxSetting.id.asc()).first()
+    if request.method == "GET":
+        if not row:
+            row = StoreTaxSetting(
+                seller_state="Karnataka",
+                default_gst_rate=Decimal("0.00"),
+                prices_tax_inclusive=True,
+                reservation_ttl_minutes=15,
+            )
+        return jsonify({"tax_settings": row.to_dict()}), 200
+
+    data = request.get_json(silent=True) or {}
+    if not row:
+        row = StoreTaxSetting()
+        db.session.add(row)
+    if "seller_state" in data and str(data["seller_state"]).strip():
+        row.seller_state = str(data["seller_state"]).strip()[:80]
+    if "seller_gstin" in data:
+        row.seller_gstin = (data.get("seller_gstin") or "").strip()[:30] or None
+    if "default_gst_rate" in data and data["default_gst_rate"] not in (None, ""):
+        try:
+            rate = Decimal(str(data["default_gst_rate"]))
+        except Exception:
+            return jsonify({"error": "Invalid default_gst_rate."}), 400
+        if rate < 0 or rate > 28:
+            return jsonify({"error": "GST rate must be between 0 and 28%."}), 400
+        row.default_gst_rate = rate
+    if "prices_tax_inclusive" in data:
+        row.prices_tax_inclusive = bool(data["prices_tax_inclusive"])
+    if "reservation_ttl_minutes" in data and data["reservation_ttl_minutes"] not in (None, ""):
+        row.reservation_ttl_minutes = max(1, min(120, int(data["reservation_ttl_minutes"])))
+
+    db.session.commit()
+    record_audit_log(
+        action="tax_settings_updated",
+        target_type="tax_settings",
+        target_id=row.id,
+        details=f"state={row.seller_state} default_gst={row.default_gst_rate} inclusive={row.prices_tax_inclusive}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": "Tax settings updated.", "tax_settings": row.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/products/<int:product_id>/tax", methods=["PUT"])
+@admin_required
+def api_admin_product_tax(product_id: int):
+    product = db.session.get(Product, product_id)
+    if not product:
+        return jsonify({"error": "Product not found."}), 404
+    data = request.get_json(silent=True) or {}
+    if "hsn_code" in data:
+        product.hsn_code = (data.get("hsn_code") or "").strip()[:20] or None
+    if "gst_rate" in data:
+        raw_r = data["gst_rate"]
+        if raw_r in (None, ""):
+            product.gst_rate = None
+        else:
+            rate = Decimal(str(raw_r))
+            if rate < 0 or rate > 28:
+                return jsonify({"error": "Product GST rate must be between 0 and 28%."}), 400
+            product.gst_rate = rate
+    if "tax_inclusive" in data:
+        product.tax_inclusive = bool(data["tax_inclusive"])
+
+    db.session.commit()
+    record_audit_log(
+        action="product_tax_updated",
+        target_type="product",
+        target_id=product.id,
+        details=f"hsn={product.hsn_code or ''} gst_rate={product.gst_rate} inclusive={product.tax_inclusive}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": "Product tax configuration saved.", "product": product.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/inventory/release-expired", methods=["POST"])
+@admin_required
+def api_admin_release_expired():
+    released = release_expired_reservations()
+    record_audit_log(
+        action="release_expired_reservations",
+        target_type="inventory",
+        details=f"released_orders={released}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": f"Released {released} expired reservation(s).", "released_count": released}), 200
 
 
 @admin_bp.route("/api/admin/upload", methods=["POST"])

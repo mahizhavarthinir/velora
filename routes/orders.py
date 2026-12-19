@@ -12,6 +12,7 @@ from services.order_service import (
     OrderError,
     cancel_customer_order,
     create_order_from_cart,
+    prepare_checkout_snapshot,
     update_order_status,
 )
 from services.quick_commerce_service import can_user_view_order
@@ -26,6 +27,58 @@ from services.razorpay_service import (
 from services.security_service import record_audit_log
 
 orders_bp = Blueprint("orders", __name__)
+
+
+@orders_bp.route("/api/checkout/quote", methods=["POST"])
+@login_required
+def api_checkout_quote():
+    """Return authoritative server-computed checkout quote including GST, delivery fee & discounts."""
+    user = get_current_user()
+    data = request.get_json(silent=True) or {}
+    fallback_payload = {
+        "customer_name": (data.get("customer_name") or user.name or "Customer").strip(),
+        "customer_email": (data.get("customer_email") or user.email).strip(),
+        "customer_phone": (data.get("customer_phone") or user.phone or "9999999999").strip(),
+        "shipping_address": (data.get("shipping_address") or "Address preview").strip(),
+        "city": (data.get("city") or "Bengaluru").strip(),
+        "postal_code": (data.get("postal_code") or user.delivery_pincode or "560001").strip(),
+        "shipping_state": data.get("shipping_state") or data.get("state") or "",
+        "coupon_code": data.get("coupon_code") or "",
+        "gift_card_code": data.get("gift_card_code") or "",
+        "use_loyalty_points": bool(data.get("use_loyalty_points", False)),
+        "delivery_mode": data.get("delivery_mode") or "standard",
+    }
+    try:
+        snap = prepare_checkout_snapshot(user.id, fallback_payload)
+    except OrderError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    t_info = snap["tax_info"]
+    return (
+        jsonify(
+            {
+                "subtotal": float(snap["subtotal"]),
+                "discount_amount": float(snap["discount_amount"]),
+                "shipping_cost": float(snap["shipping_cost"]),
+                "loyalty_discount": float(snap["loyalty_discount"]),
+                "gift_card_amount": float(snap["gift_card_amount"]),
+                "seller_state": t_info["seller_state"],
+                "shipping_state": t_info["shipping_state"],
+                "is_intra_state": t_info["is_intra_state"],
+                "taxable_amount": float(t_info["taxable_amount"]),
+                "cgst_amount": float(t_info["cgst_amount"]),
+                "sgst_amount": float(t_info["sgst_amount"]),
+                "igst_amount": float(t_info["igst_amount"]),
+                "total_tax_amount": float(t_info["total_tax_amount"]),
+                "exclusive_tax_added": float(t_info["exclusive_tax_added"]),
+                "unverified_tax_items": t_info["unverified_tax_items"],
+                "total_amount": float(snap["total_amount"]),
+                "is_quick_commerce": snap["is_quick_commerce"],
+                "estimated_delivery": snap["estimated_delivery"],
+            }
+        ),
+        200,
+    )
 
 
 @orders_bp.route("/checkout")

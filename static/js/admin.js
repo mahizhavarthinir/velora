@@ -576,25 +576,35 @@
       const o = data.order;
       document.getElementById("adminOrderModalTitle").textContent = o.order_number;
       document.getElementById("adminOrderModalBody").innerHTML = `
-        <div style="background:var(--surface-subtle); padding:14px; border-radius:8px; margin-bottom:16px; font-size:0.88rem;">
+        <div style="background:var(--surface-subtle); padding:14px; border-radius:8px; margin-bottom:16px; font-size:0.86rem;">
           <div><strong>Customer:</strong> ${window.VeloraUI.escapeHtml(o.customer_name)} (${window.VeloraUI.escapeHtml(o.customer_email)})</div>
           <div style="margin-top:4px;"><strong>Phone:</strong> ${window.VeloraUI.escapeHtml(o.customer_phone)}</div>
-          <div style="margin-top:4px;"><strong>Shipping:</strong> ${window.VeloraUI.escapeHtml(o.shipping_address)}</div>
+          <div style="margin-top:4px;"><strong>Shipping:</strong> ${window.VeloraUI.escapeHtml(o.shipping_address)} ${o.shipping_state ? `(${window.VeloraUI.escapeHtml(o.shipping_state)})` : ""}</div>
           <div style="margin-top:4px;"><strong>Delivery Window:</strong> ${window.VeloraUI.escapeHtml(o.delivery_date)} &middot; ${window.VeloraUI.escapeHtml(o.delivery_slot)}</div>
+          <div style="margin-top:4px;"><strong>Payment:</strong> ${window.VeloraUI.escapeHtml(o.payment_status)} via ${window.VeloraUI.escapeHtml(o.payment_method)} ${o.razorpay_payment_id ? `<code>${window.VeloraUI.escapeHtml(o.razorpay_payment_id)}</code>` : ""}</div>
+          <div style="margin-top:4px;"><strong>Inventory Reservation:</strong> <code>${window.VeloraUI.escapeHtml(o.inventory_reservation_status || "none")}</code>${o.latest_payment && o.latest_payment.refund_id ? ` &middot; <strong>Refund Ref:</strong> <code>${window.VeloraUI.escapeHtml(o.latest_payment.refund_id)}</code>` : ""}</div>
         </div>
         <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
           ${o.items
             .map(
               (item) => `
             <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:8px;">
-              <span>${window.VeloraUI.escapeHtml(item.product_name)} (${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")}) &times; ${item.quantity}</span>
+              <div>
+                <span>${window.VeloraUI.escapeHtml(item.product_name)} (${window.VeloraUI.escapeHtml(item.selected_variant || "Standard")}) &times; ${item.quantity}</span>
+                ${item.gst_rate > 0 ? `<div style="font-size:0.75rem; color:var(--muted);">HSN: ${window.VeloraUI.escapeHtml(item.hsn_code || "-")} &middot; GST ${item.gst_rate}% (${fmtAdminMoney(item.tax_amount)})</div>` : ""}
+              </div>
               <strong>${fmtAdminMoney(item.line_total)}</strong>
             </div>
           `
             )
             .join("")}
         </div>
-        <div class="summary-row summary-row--total"><span>Total</span><span>${fmtAdminMoney(o.total_amount)}</span></div>
+        <div class="summary-row"><span>Subtotal</span><span>${fmtAdminMoney(o.subtotal_amount)}</span></div>
+        ${o.discount_amount > 0 ? `<div class="summary-row" style="color:var(--success);"><span>Coupon Discount</span><span>-${fmtAdminMoney(o.discount_amount)}</span></div>` : ""}
+        <div class="summary-row"><span>Taxable Value</span><span>${fmtAdminMoney(o.taxable_amount || o.subtotal_amount)}</span></div>
+        ${(o.cgst_amount > 0 || o.sgst_amount > 0) ? `<div class="summary-row"><span>CGST + SGST</span><span>${fmtAdminMoney(o.cgst_amount)} + ${fmtAdminMoney(o.sgst_amount)}</span></div>` : `<div class="summary-row"><span>IGST / Total GST</span><span>${fmtAdminMoney(o.igst_amount || o.total_tax_amount || 0)}</span></div>`}
+        <div class="summary-row"><span>Delivery Fee</span><span>${o.shipping_cost === 0 ? "Free" : fmtAdminMoney(o.shipping_cost)}</span></div>
+        <div class="summary-row summary-row--total"><span>Total Payable</span><span>${fmtAdminMoney(o.total_amount)}</span></div>
       `;
       modal.classList.add("is-open");
     });

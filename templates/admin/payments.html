@@ -118,6 +118,8 @@ document.addEventListener("DOMContentLoaded", () => {
           <td>
             <strong>${formatInr(tx.amount)}</strong>
             <div style="font-size:0.75rem; color:var(--muted);">${tx.amount_paise} paise &middot; ${window.VeloraUI.escapeHtml(tx.currency || "INR")}</div>
+            <div style="font-size:0.72rem; color:var(--muted);">Sub: ${formatInr(tx.subtotal_amount || 0)} &middot; GST: ${formatInr(tx.total_tax_amount || 0)} &middot; Ship: ${formatInr(tx.shipping_cost || 0)}</div>
+            <div style="font-size:0.72rem; color:var(--muted);">Stock Res: <code>${window.VeloraUI.escapeHtml(tx.inventory_reservation_status || "none")}</code></div>
           </td>
           <td>
             <span class="pill ${statusPill(tx.status)}">${window.VeloraUI.escapeHtml(tx.status)}</span>
@@ -155,16 +157,16 @@ document.addEventListener("DOMContentLoaded", () => {
           const rRes = await fetch(`/api/admin/payments/${btn.dataset.id}/reconcile`, { method: "POST" });
           const rData = await rRes.json();
           if (!rRes.ok) {
-            window.VeloraUI.showToast(rData.error || "Reconciliation failed", "error");
+            window.VeloraUI.toast(rData.error || "Reconciliation failed", "error");
           } else {
-            window.VeloraUI.showToast(
+            window.VeloraUI.toast(
               rData.reconciled ? `Reconciled payment status: ${rData.status}` : `Status unchanged (${rData.status})`,
               rData.reconciled ? "success" : "default"
             );
             await loadPayments();
           }
         } catch {
-          window.VeloraUI.showToast("Network error during reconciliation.", "error");
+          window.VeloraUI.toast("Network error during reconciliation.", "error");
         }
       });
     });
@@ -184,13 +186,13 @@ document.addEventListener("DOMContentLoaded", () => {
           });
           const rData = await rRes.json();
           if (!rRes.ok) {
-            window.VeloraUI.showToast(rData.error || "Refund failed", "error");
+            window.VeloraUI.toast(rData.error || "Refund failed", "error");
           } else {
-            window.VeloraUI.showToast("Refund processed and inventory/notification updated.", "success");
+            window.VeloraUI.toast("Refund processed and inventory/notification updated.", "success");
             await loadPayments();
           }
         } catch {
-          window.VeloraUI.showToast("Network error during refund.", "error");
+          window.VeloraUI.toast("Network error during refund.", "error");
         }
       });
     });

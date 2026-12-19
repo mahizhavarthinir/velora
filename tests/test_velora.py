@@ -2333,3 +2333,296 @@ def test_35_phase10e_variants_fbt_pricing_and_verified_reviews(
     ).status_code == 400
 
 
+def test_36_phase10f_gst_inclusive_exclusive_cgst_sgst_and_igst_invoice(
+    app, customer_client, admin_client
+):
+    """Verify server Decimal GST calculations (inclusive/exclusive, intra-state CGST+SGST, inter-state IGST, coupons & invoice)."""
+    from decimal import Decimal
+    # 1. RBAC guard on tax settings & product tax config
+    assert customer_client.get("/api/admin/tax-settings").status_code == 403
+    assert customer_client.put("/api/admin/products/1/tax", json={"gst_rate": 18}).status_code == 403
+
+    ts_res = admin_client.put(
+        "/api/admin/tax-settings",
+        json={
+            "seller_state": "Karnataka",
+            "seller_gstin": "29AAACV1234F1Z5",
+            "default_gst_rate": 0.0,
+            "prices_tax_inclusive": True,
+            "reservation_ttl_minutes": 15,
+        },
+    )
+    assert ts_res.status_code == 200
+    assert ts_res.get_json()["tax_settings"]["seller_state"] == "Karnataka"
+
+    with app.app_context():
+        p = Product.query.filter(Product.stock >= 10).first()
+        p.price = Decimal("1180.00")
+        p.is_flash_sale = False
+        p.flash_sale_price = None
+        db.session.commit()
+        pid = p.id
+
+    # 2. Tax-inclusive 18% GST + Intra-state (Karnataka PIN 560001 -> CGST + SGST)
+    assert admin_client.put(
+        f"/api/admin/products/{pid}/tax",
+        json={"hsn_code": "851830", "gst_rate": 18.0, "tax_inclusive": True},
+    ).status_code == 200
+
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+    q_intra = customer_client.post(
+        "/api/checkout/quote",
+        json={"postal_code": "560001", "shipping_state": "Karnataka"},
+    )
+    assert q_intra.status_code == 200
+    qi = q_intra.get_json()
+    assert qi["is_intra_state"] is True
+    assert abs(qi["taxable_amount"] - 1000.0) < 0.01
+    assert abs(qi["cgst_amount"] - 90.0) < 0.01
+    assert abs(qi["sgst_amount"] - 90.0) < 0.01
+    assert qi["igst_amount"] == 0.0
+    assert abs(qi["total_tax_amount"] - 180.0) < 0.01
+    assert qi["exclusive_tax_added"] == 0.0
+    assert abs(qi["total_amount"] - 1180.0) < 0.01
+
+    # 3. Tax-exclusive 12% GST + Inter-state (Maharashtra PIN 400001 -> IGST) + Coupon VELORA10
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.price = Decimal("1000.00")
+        db.session.commit()
+    assert admin_client.put(
+        f"/api/admin/products/{pid}/tax",
+        json={"hsn_code": "330499", "gst_rate": 12.0, "tax_inclusive": False},
+    ).status_code == 200
+
+    q_inter = customer_client.post(
+        "/api/checkout/quote",
+        json={"postal_code": "400001", "shipping_state": "Maharashtra", "coupon_code": "VELORA10"},
+    )
+    assert q_inter.status_code == 200
+    qe = q_inter.get_json()
+    # Subtotal = 1000, VELORA10 (10%) = 100 off -> net taxable = 900 -> 12% exclusive IGST = 108; subtotal>=999 free ship
+    assert qe["is_intra_state"] is False
+    assert abs(qe["discount_amount"] - 100.0) < 0.01
+    assert abs(qe["taxable_amount"] - 900.0) < 0.01
+    assert qe["cgst_amount"] == 0.0 and qe["sgst_amount"] == 0.0
+    assert abs(qe["igst_amount"] - 108.0) < 0.01
+    assert abs(qe["exclusive_tax_added"] - 108.0) < 0.01
+    assert abs(qe["total_amount"] - 1008.0) < 0.01
+
+    # Place order & check Invoice PDF renders with stored GST breakdown
+    ord_res = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876500001",
+            "shipping_address": "12 Marine Drive",
+            "city": "Mumbai",
+            "shipping_state": "Maharashtra",
+            "postal_code": "400001",
+            "coupon_code": "VELORA10",
+            "payment_method": "Demo Card",
+        },
+    )
+    assert ord_res.status_code == 201
+    ord_data = ord_res.get_json()["order"]
+    assert abs(ord_data["igst_amount"] - 108.0) < 0.01
+    assert ord_data["items"][0]["hsn_code"] == "330499"
+
+    pdf_res = customer_client.get(f"/api/orders/{ord_data['id']}/invoice")
+    assert pdf_res.status_code == 200
+    assert pdf_res.data.startswith(b"%PDF")
+
+
+def test_37_phase10f_global_concurrency_reservations_expiry_idempotency_and_webhooks(
+    app, client, customer_client, admin_client, monkeypatch
+):
+    """Verify global concurrent stock lock, reservation expiry, idempotency, webhook safety & admin visibility."""
+    import hashlib
+    import hmac
+    import json as _json
+    import threading
+    import urllib.request
+    from datetime import datetime, timedelta, timezone
+    from models.cart import CartItem
+    from models.operations import InventoryReservation
+    from services.order_service import OrderError, create_order_from_cart
+
+    # 1. Global concurrent checkout race protection (4 units available, two users request 3 each)
+    with app.app_context():
+        prod = Product.query.first()
+        prod.stock = 4
+        prod.reserved_stock = 0
+        c1_user = User.query.filter_by(email="customer@velora.com").first()
+        u2 = User(name="Lock Race Buyer", email="lock.race@velora.com", role="customer", is_active=True)
+        u2.set_password("LockRace@2026")
+        db.session.add(u2)
+        db.session.flush()
+        CartItem.query.filter_by(user_id=c1_user.id).delete()
+        db.session.add(CartItem(user_id=c1_user.id, product_id=prod.id, quantity=3))
+        db.session.add(CartItem(user_id=u2.id, product_id=prod.id, quantity=3))
+        db.session.commit()
+        pid = prod.id
+        uid1, uid2 = c1_user.id, u2.id
+
+    outcomes = []
+    barrier = threading.Barrier(2)
+
+    def _concurrent_global_checkout(uid, email):
+        with app.app_context():
+            try:
+                barrier.wait(timeout=5)
+                order = create_order_from_cart(
+                    uid,
+                    {
+                        "customer_name": "Race Customer",
+                        "customer_email": email,
+                        "customer_phone": "+919800011122",
+                        "shipping_address": "MG Road",
+                        "city": "Bengaluru",
+                        "postal_code": "560001",
+                        "payment_method": "Demo UPI",
+                    },
+                )
+                outcomes.append(("ok", order.id))
+            except OrderError as err:
+                outcomes.append(("err", err.message))
+
+    t1 = threading.Thread(target=_concurrent_global_checkout, args=(uid1, "customer@velora.com"))
+    t2 = threading.Thread(target=_concurrent_global_checkout, args=(uid2, "lock.race@velora.com"))
+    t1.start(); t2.start()
+    t1.join(); t2.join()
+
+    assert len([o for o in outcomes if o[0] == "ok"]) == 1
+    assert len([o for o in outcomes if o[0] == "err"]) == 1
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == 1
+
+    # 2. Demo Checkout idempotency_key prevents duplicate orders on repeat submission
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.stock = 5
+        p.reserved_stock = 0
+        c1_user = User.query.filter_by(email="customer@velora.com").first()
+        CartItem.query.filter_by(user_id=c1_user.id).delete()
+        db.session.commit()
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+
+    idem_payload = {
+        "customer_name": "Idem Buyer",
+        "customer_email": "customer@velora.com",
+        "customer_phone": "+919876543210",
+        "shipping_address": "10 Residency Rd",
+        "city": "Bengaluru",
+        "postal_code": "560001",
+        "payment_method": "Demo Card",
+        "idempotency_key": "demo_idem_unique_10f",
+    }
+    o1 = customer_client.post("/api/orders", json=idem_payload)
+    o2 = customer_client.post("/api/orders", json=idem_payload)
+    assert o1.status_code == 201 and o2.status_code == 201
+    assert o1.get_json()["order"]["id"] == o2.get_json()["order"]["id"]
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == 4
+
+    # 3. Razorpay reservation creation + expiry release + signature/webhook idempotency
+    class _FakeResp:
+        def __init__(self, payload, status=200):
+            self._payload = payload
+            self.status = status
+        def read(self):
+            return _json.dumps(self._payload).encode("utf-8")
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    seq = {"n": 0}
+    def fake_urlopen(req, timeout=15):
+        if req.full_url.endswith("/v1/orders"):
+            seq["n"] += 1
+            body = _json.loads(req.data.decode("utf-8"))
+            return _FakeResp({"id": f"order_10f_{seq['n']}", "amount": body["amount"], "currency": "INR", "status": "created"})
+        if "/v1/payments/" in req.full_url and req.get_method() == "GET":
+            return _FakeResp({"id": "pay_10f_ok", "method": "upi", "status": "captured"})
+        raise AssertionError(req.full_url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    app.config["RAZORPAY_KEY_ID"] = "rzp_test_10fDemo"
+    app.config["RAZORPAY_KEY_SECRET"] = "sec_10fDemo_123456"
+    app.config["RAZORPAY_WEBHOOK_SECRET"] = "whsec_10fDemo_123456"
+
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 2}).status_code == 200
+    r_create = customer_client.post(
+        "/api/payments/razorpay/create-order",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "10 Residency Rd",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+            "idempotency_key": "rzp_10f_expire_key",
+        },
+    )
+    assert r_create.status_code == 201
+    exp_oid = r_create.get_json()["order_id"]
+
+    with app.app_context():
+        assert db.session.get(Product, pid).reserved_stock == 2
+        assert db.session.get(Product, pid).available_stock == 2
+        ord_row = db.session.get(Order, exp_oid)
+        ord_row.reservation_expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        db.session.commit()
+
+    rel_res = admin_client.post("/api/admin/inventory/release-expired")
+    assert rel_res.status_code == 200
+    assert rel_res.get_json()["released_count"] >= 1
+    with app.app_context():
+        assert db.session.get(Product, pid).reserved_stock == 0
+        assert db.session.get(Product, pid).available_stock == 4
+        assert db.session.get(Order, exp_oid).payment_status == "Expired"
+        assert InventoryReservation.query.filter_by(order_id=exp_oid, status="expired").count() == 1
+
+    # Fresh Razorpay order verified once; webhook retry never double-deducts stock; admin payments exposes breakdown
+    r_ok = customer_client.post(
+        "/api/payments/razorpay/create-order",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "10 Residency Rd",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+            "idempotency_key": "rzp_10f_valid_key",
+        },
+    )
+    assert r_ok.status_code == 201
+    rp_oid = r_ok.get_json()["razorpay_order_id"]
+    sig = hmac.new(b"sec_10fDemo_123456", f"{rp_oid}|pay_10f_ok".encode(), hashlib.sha256).hexdigest()
+
+    v_res = customer_client.post(
+        "/api/payments/razorpay/verify",
+        json={"razorpay_order_id": rp_oid, "razorpay_payment_id": "pay_10f_ok", "razorpay_signature": sig},
+    )
+    assert v_res.status_code == 200
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == 2
+        assert db.session.get(Product, pid).reserved_stock == 0
+
+    # Duplicate webhook / bad webhook rejection
+    wh_body = _json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": {"id": "pay_10f_ok", "order_id": rp_oid, "method": "upi"}}}}).encode()
+    assert client.post("/api/webhooks/razorpay", data=wh_body, headers={"X-Razorpay-Signature": "bad"}, content_type="application/json").status_code == 401
+    wh_sig = hmac.new(b"whsec_10fDemo_123456", wh_body, hashlib.sha256).hexdigest()
+    assert client.post("/api/webhooks/razorpay", data=wh_body, headers={"X-Razorpay-Signature": wh_sig, "X-Razorpay-Event-Id": "evt_10f_1"}, content_type="application/json").status_code == 200
+    with app.app_context():
+        assert db.session.get(Product, pid).stock == 2  # Never double-deducted!
+
+    admin_pay = admin_client.get("/api/admin/payments")
+    assert admin_pay.status_code == 200
+    tx_rows = admin_pay.get_json()["transactions"]
+    assert any(t.get("subtotal_amount") is not None and t.get("inventory_reservation_status") == "allocated" for t in tx_rows)
+
+
+

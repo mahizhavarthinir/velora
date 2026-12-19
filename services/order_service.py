@@ -5,6 +5,7 @@ from flask import current_app
 from database import db
 from models.cart import CartItem
 from models.extras import Coupon, GiftCard, Notification
+from models.operations import InventoryReservation, StockMovement
 from models.order import Order, OrderItem, ORDER_STATUSES, PaymentTransaction
 from models.product import Product, ProductVariant
 from models.user import User
@@ -17,6 +18,12 @@ from services.quick_commerce_service import (
     finalize_center_stock_on_delivery,
     record_order_status_history,
     release_center_stock_for_order,
+    reserve_center_stock_for_lines,
+)
+from services.tax_service import (
+    calculate_order_taxes,
+    get_store_tax_settings,
+    resolve_customer_state,
 )
 
 
@@ -40,14 +47,187 @@ def _notify(user_id: int, title: str, message: str, link: str = "/orders") -> No
     )
 
 
+def _supports_for_update() -> bool:
+    return db.engine.dialect.name != "sqlite"
+
+
+def release_expired_reservations(now_dt: datetime | None = None) -> int:
+    """Release awaiting-payment inventory reservations whose TTL has elapsed."""
+    now = now_dt or datetime.now(timezone.utc)
+    if now.tzinfo is not None:
+        now_cmp = now.replace(tzinfo=None)
+    else:
+        now_cmp = now
+
+    with _INVENTORY_LOCK:
+        stale_orders = Order.query.filter(
+            Order.inventory_reservation_status == "reserved",
+            Order.reservation_expires_at.isnot(None),
+        ).all()
+        released_count = 0
+        for order in stale_orders:
+            exp = order.reservation_expires_at
+            exp_cmp = exp.replace(tzinfo=None) if (exp and exp.tzinfo is not None) else exp
+            if not exp_cmp or exp_cmp > now_cmp:
+                continue
+            _release_reserved_rows_for_order(order, mark_expired=True)
+            released_count += 1
+        if released_count > 0:
+            db.session.commit()
+        return released_count
+
+
+def _release_reserved_rows_for_order(order: Order, *, mark_expired: bool = False) -> None:
+    if order.inventory_reservation_status != "reserved":
+        return
+    if order.is_quick_commerce and order.fulfillment_center_id:
+        release_center_stock_for_order(order, from_reservation=True, actor_user_id=order.user_id)
+    res_rows = InventoryReservation.query.filter_by(order_id=order.id, status="reserved").all()
+    new_res_status = "expired" if mark_expired else "released"
+    mv_type = "reservation_expired" if mark_expired else "reservation_released"
+
+    for row in res_rows:
+        if not row.fulfillment_center_id:
+            prod = db.session.get(Product, row.product_id)
+            if prod:
+                prod.reserved_stock = max(0, int(prod.reserved_stock or 0) - int(row.quantity))
+                db.session.flush()
+                db.session.add(
+                    StockMovement(
+                        product_id=prod.id,
+                        change_amount=int(row.quantity),
+                        balance_after=prod.available_stock,
+                        movement_type=mv_type,
+                        reference_type="order",
+                        reference_id=order.order_number,
+                        notes=f"{mv_type} for order {order.order_number}",
+                        created_by_user_id=order.user_id,
+                    )
+                )
+        row.status = new_res_status
+
+    order.inventory_reservation_status = new_res_status
+    if mark_expired and order.payment_status == "Awaiting Payment":
+        prev = order.status
+        order.payment_status = "Expired"
+        order.status = "Cancelled"
+        order.cancellation_reason = "Checkout reservation expired before payment"
+        record_order_status_history(
+            order,
+            prev,
+            "Cancelled",
+            note="Inventory reservation expired",
+            changed_by_user_id=order.user_id,
+        )
+
+
+def reserve_inventory_for_order(
+    order: Order, line_specs: list[tuple], ttl_minutes: int | None = None
+) -> None:
+    """Lock and reserve global or centre inventory for awaiting-payment orders."""
+    tax_cfg = get_store_tax_settings()
+    ttl = max(1, int(ttl_minutes if ttl_minutes is not None else (tax_cfg.reservation_ttl_minutes or 15)))
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=ttl)
+
+    release_expired_reservations()
+    with _INVENTORY_LOCK:
+        if order.is_quick_commerce and order.fulfillment_center_id:
+            try:
+                reserve_center_stock_for_lines(
+                    center_id=order.fulfillment_center_id,
+                    line_specs=line_specs,
+                    reference_id=order.order_number,
+                    actor_user_id=order.user_id,
+                )
+            except QuickCommerceError as err:
+                raise OrderError(err.message, err.status_code)
+            for entry in line_specs:
+                prod, qty = entry[0], int(entry[1])
+                vid = entry[4] if len(entry) > 4 else None
+                db.session.add(
+                    InventoryReservation(
+                        order_id=order.id,
+                        product_id=prod.id,
+                        variant_id=vid,
+                        fulfillment_center_id=order.fulfillment_center_id,
+                        quantity=qty,
+                        status="reserved",
+                        expires_at=expires_at,
+                    )
+                )
+        else:
+            sorted_lines = sorted(line_specs, key=lambda x: x[0].id)
+            locked = []
+            for entry in sorted_lines:
+                prod_ref, qty = entry[0], int(entry[1])
+                vid = entry[4] if len(entry) > 4 else None
+                q = Product.query.filter_by(id=prod_ref.id)
+                if _supports_for_update():
+                    q = q.with_for_update()
+                prod = q.first()
+                if not prod or prod.available_stock < qty:
+                    avail = prod.available_stock if prod else 0
+                    raise OrderError(
+                        f"Insufficient available stock for '{prod_ref.name}' (Available: {avail}).",
+                        400,
+                    )
+                if vid:
+                    v_q = ProductVariant.query.filter_by(id=vid)
+                    if _supports_for_update():
+                        v_q = v_q.with_for_update()
+                    v_obj = v_q.first()
+                    if not v_obj or v_obj.stock < qty:
+                        raise OrderError(
+                            f"Insufficient variant stock for '{prod_ref.name}'.",
+                            400,
+                        )
+                locked.append((prod, qty, vid))
+
+            for prod, qty, vid in locked:
+                prod.reserved_stock = int(prod.reserved_stock or 0) + qty
+                db.session.flush()
+                db.session.add(
+                    InventoryReservation(
+                        order_id=order.id,
+                        product_id=prod.id,
+                        variant_id=vid,
+                        fulfillment_center_id=None,
+                        quantity=qty,
+                        status="reserved",
+                        expires_at=expires_at,
+                    )
+                )
+                db.session.add(
+                    StockMovement(
+                        product_id=prod.id,
+                        change_amount=-qty,
+                        balance_after=prod.available_stock,
+                        movement_type="reservation",
+                        reference_type="order",
+                        reference_id=order.order_number,
+                        notes=f"Reserved qty {qty} for Razorpay order {order.order_number}",
+                        created_by_user_id=order.user_id,
+                    )
+                )
+
+        order.inventory_reservation_status = "reserved"
+        order.reservation_expires_at = expires_at
+
+
 def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
-    """Validate delivery details, cart stock, coupon, loyalty points, and gift card in base INR."""
+    """Validate delivery details, cart stock, GST breakdown, coupon, loyalty points & gift card in INR."""
+    release_expired_reservations()
+
     customer_name = (shipping_data.get("customer_name") or "").strip()
     customer_email = (shipping_data.get("customer_email") or "").strip().lower()
     customer_phone = (shipping_data.get("customer_phone") or "").strip()
     shipping_address = (shipping_data.get("shipping_address") or "").strip()
     city = (shipping_data.get("city") or "").strip()
     postal_code = (shipping_data.get("postal_code") or "").strip()
+    shipping_state = resolve_customer_state(
+        shipping_data.get("shipping_state") or shipping_data.get("state"),
+        postal_code,
+    )
     delivery_date = (shipping_data.get("delivery_date") or "").strip() or (
         datetime.now(timezone.utc) + timedelta(days=3)
     ).strftime("%a, %b %d")
@@ -84,9 +264,9 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
             raise OrderError("One of the products in your cart is no longer available.", 400)
         if cart_row.quantity <= 0:
             raise OrderError(f"Invalid quantity for '{product.name}'.", 400)
-        if delivery_mode != "quick" and product.stock < cart_row.quantity:
+        if delivery_mode != "quick" and product.available_stock < cart_row.quantity:
             raise OrderError(
-                f"Insufficient stock for '{product.name}'. Only {product.stock} left.",
+                f"Insufficient stock for '{product.name}'. Only {product.available_stock} left.",
                 400,
             )
         unit_price = Decimal(f"{product.effective_price:.2f}")
@@ -120,6 +300,8 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
     delivery_zone_id = None
     is_quick_commerce = False
     estimated_delivery = delivery_date
+    tax_cfg = get_store_tax_settings()
+    seller_state = tax_cfg.seller_state or "Karnataka"
 
     if delivery_mode == "quick":
         pin_to_check = postal_code or (user.delivery_pincode or "")
@@ -136,6 +318,8 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
         is_quick_commerce = True
         estimated_delivery = qc["eta_label"]
         delivery_slot = delivery_slot or qc["eta_label"]
+        if center_info.get("state"):
+            seller_state = center_info["state"]
 
     discount_amount = Decimal("0.00")
     applied_coupon = None
@@ -149,7 +333,20 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
         discount_amount = Decimal(f"{coupon.compute_discount(float(subtotal)):.2f}")
         applied_coupon = coupon
 
-    remaining = max(Decimal("0.00"), subtotal + shipping_cost - discount_amount)
+    tax_info = calculate_order_taxes(
+        line_specs=line_specs,
+        subtotal=subtotal,
+        discount_amount=discount_amount,
+        shipping_cost=shipping_cost,
+        seller_state=seller_state,
+        customer_state=shipping_state,
+        settings=tax_cfg,
+    )
+
+    remaining = max(
+        Decimal("0.00"),
+        subtotal + shipping_cost + tax_info["exclusive_tax_added"] - discount_amount,
+    )
 
     loyalty_points_used = 0
     loyalty_discount = Decimal("0.00")
@@ -181,7 +378,10 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
         "customer_phone": customer_phone,
         "shipping_address": f"{shipping_address}, {city} - {postal_code}",
         "city": city,
+        "shipping_state": shipping_state,
+        "seller_state": seller_state,
         "postal_code": postal_code,
+        "tax_info": tax_info,
         "delivery_date": delivery_date,
         "delivery_slot": delivery_slot,
         "estimated_delivery": estimated_delivery,
@@ -205,36 +405,95 @@ def prepare_checkout_snapshot(user_id: int, shipping_data: dict) -> dict:
 
 
 def _deduct_inventory_and_rewards(order: Order) -> None:
-    """Deduct stock (global or centre-allocated), coupon usage, gift card balance, and loyalty points atomically once."""
-    if order.is_quick_commerce and order.fulfillment_center_id:
-        try:
-            allocate_center_stock_for_order(
-                order,
-                from_reservation=(order.payment_gateway == "razorpay"),
-                actor_user_id=order.user_id,
-            )
-        except QuickCommerceError as err:
-            raise OrderError(err.message, err.status_code)
-    else:
-        for item in order.items:
-            if item.product_id:
-                product = db.session.get(Product, item.product_id)
-                if not product or product.stock < item.quantity:
-                    avail = product.stock if product else 0
-                    raise OrderError(
-                        f"Insufficient stock for '{item.product_name}' (Available: {avail}).",
-                        400,
-                    )
-                product.stock -= item.quantity
-            if item.variant_id:
-                v_obj = db.session.get(ProductVariant, item.variant_id)
-                if v_obj:
-                    if v_obj.stock < item.quantity:
+    """Deduct stock (global or centre-allocated), coupon usage, gift card balance & loyalty points atomically once."""
+    if order.inventory_reservation_status in ("allocated", "finalized"):
+        return
+    if order.inventory_reservation_status == "expired":
+        raise OrderError(
+            "Checkout reservation expired before payment confirmation. Please retry checkout.",
+            409,
+        )
+
+    from_reserved = order.inventory_reservation_status == "reserved"
+    with _INVENTORY_LOCK:
+        if order.is_quick_commerce and order.fulfillment_center_id:
+            try:
+                allocate_center_stock_for_order(
+                    order,
+                    from_reservation=from_reserved,
+                    actor_user_id=order.user_id,
+                )
+            except QuickCommerceError as err:
+                raise OrderError(err.message, err.status_code)
+            for res in InventoryReservation.query.filter_by(order_id=order.id, status="reserved").all():
+                res.status = "allocated"
+        else:
+            res_map = {
+                (r.product_id, r.variant_id): r
+                for r in InventoryReservation.query.filter_by(order_id=order.id, status="reserved").all()
+            }
+            sorted_items = sorted([i for i in order.items if i.product_id], key=lambda x: x.product_id)
+            for item in sorted_items:
+                q = Product.query.filter_by(id=item.product_id)
+                if _supports_for_update():
+                    q = q.with_for_update()
+                product = q.first()
+                res_row = res_map.get((item.product_id, item.variant_id)) or res_map.get((item.product_id, None))
+                if res_row and from_reserved:
+                    if not product or product.stock < item.quantity:
+                        avail = product.stock if product else 0
                         raise OrderError(
-                            f"Insufficient variant stock for '{item.product_name}' ({item.selected_variant}).",
+                            f"Insufficient stock for '{item.product_name}' (Available: {avail}).",
                             400,
                         )
-                    v_obj.stock -= item.quantity
+                    product.reserved_stock = max(0, int(product.reserved_stock or 0) - item.quantity)
+                    product.stock -= item.quantity
+                    res_row.status = "allocated"
+                else:
+                    if not product or product.available_stock < item.quantity:
+                        avail = product.available_stock if product else 0
+                        raise OrderError(
+                            f"Insufficient stock for '{item.product_name}' (Available: {avail}).",
+                            400,
+                        )
+                    product.stock -= item.quantity
+                    db.session.add(
+                        InventoryReservation(
+                            order_id=order.id,
+                            product_id=product.id,
+                            variant_id=item.variant_id,
+                            fulfillment_center_id=None,
+                            quantity=item.quantity,
+                            status="allocated",
+                        )
+                    )
+                if item.variant_id:
+                    vq = ProductVariant.query.filter_by(id=item.variant_id)
+                    if _supports_for_update():
+                        vq = vq.with_for_update()
+                    v_obj = vq.first()
+                    if v_obj:
+                        if v_obj.stock < item.quantity:
+                            raise OrderError(
+                                f"Insufficient variant stock for '{item.product_name}' ({item.selected_variant}).",
+                                400,
+                            )
+                        v_obj.stock -= item.quantity
+                db.session.flush()
+                db.session.add(
+                    StockMovement(
+                        product_id=product.id,
+                        change_amount=-item.quantity,
+                        balance_after=product.available_stock,
+                        movement_type="order_allocation",
+                        reference_type="order",
+                        reference_id=order.order_number,
+                        notes=f"Allocated {item.quantity} unit(s) for {order.order_number}",
+                        created_by_user_id=order.user_id,
+                    )
+                )
+        order.inventory_reservation_status = "allocated"
+        order.reservation_expires_at = None
 
     if order.coupon_code:
         coupon = Coupon.query.filter_by(code=order.coupon_code).first()
@@ -300,21 +559,24 @@ def finalize_verified_order_payment(
 
 
 def create_order_from_cart(user_id: int, shipping_data: dict) -> Order:
-    """Create a Development-mode Demo Checkout order (blocked cleanly in production mode)."""
+    """Create a Development-mode Demo Checkout order with concurrency locking & idempotency."""
     if not current_app.config.get("ALLOW_DEMO_CHECKOUT", False):
         raise OrderError(
             "Demo Checkout is disabled in production mode. Please use Razorpay.",
             403,
         )
 
-    delivery_mode = (shipping_data.get("delivery_mode") or "standard").strip().lower()
-    if delivery_mode == "quick":
-        with _INVENTORY_LOCK:
-            return _create_order_from_cart_tx(user_id, shipping_data)
-    return _create_order_from_cart_tx(user_id, shipping_data)
+    with _INVENTORY_LOCK:
+        return _create_order_from_cart_tx(user_id, shipping_data)
 
 
 def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
+    idemp_key = (shipping_data.get("idempotency_key") or "").strip()[:120] or None
+    if idemp_key:
+        existing_ord = Order.query.filter_by(idempotency_key=idemp_key).first()
+        if existing_ord and existing_ord.user_id == user_id:
+            return existing_ord
+
     try:
         snap = prepare_checkout_snapshot(user_id, shipping_data)
         payment_method = snap["payment_method"]
@@ -325,6 +587,7 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
         while Order.query.filter_by(order_number=order_number).first() is not None:
             order_number = generate_order_number()
 
+        t_info = snap["tax_info"]
         order = Order(
             order_number=order_number,
             user_id=user_id,
@@ -343,13 +606,21 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
             total_amount=snap["total_amount"],
             shipping_address=snap["shipping_address"],
             city=snap["city"],
+            shipping_state=t_info["shipping_state"],
+            seller_state=t_info["seller_state"],
             postal_code=snap["postal_code"],
+            taxable_amount=t_info["taxable_amount"],
+            cgst_amount=t_info["cgst_amount"],
+            sgst_amount=t_info["sgst_amount"],
+            igst_amount=t_info["igst_amount"],
+            total_tax_amount=t_info["total_tax_amount"],
             delivery_date=snap["delivery_date"],
             delivery_slot=snap["delivery_slot"],
             estimated_delivery=snap["estimated_delivery"],
             fulfillment_center_id=snap["fulfillment_center_id"],
             delivery_zone_id=snap["delivery_zone_id"],
             is_quick_commerce=snap["is_quick_commerce"],
+            idempotency_key=idemp_key,
             payment_method=payment_method,
             payment_status="Demo Paid",
             payment_gateway="demo",
@@ -358,10 +629,11 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
         db.session.add(order)
         db.session.flush()
 
-        for entry in snap["line_specs"]:
+        for idx, entry in enumerate(snap["line_specs"]):
             product, qty, unit_price, variant = entry[0], entry[1], entry[2], entry[3]
             vid = entry[4] if len(entry) > 4 else None
             v_sku = entry[5] if len(entry) > 5 else None
+            it_tax = t_info["item_taxes"][idx] if idx < len(t_info["item_taxes"]) else {}
             db.session.add(
                 OrderItem(
                     order_id=order.id,
@@ -371,6 +643,14 @@ def _create_order_from_cart_tx(user_id: int, shipping_data: dict) -> Order:
                     variant_id=vid,
                     variant_sku=v_sku,
                     selected_variant=variant or "Standard",
+                    hsn_code=it_tax.get("hsn_code") or None,
+                    gst_rate=it_tax.get("gst_rate", Decimal("0.00")),
+                    tax_inclusive=it_tax.get("tax_inclusive", True),
+                    taxable_value=it_tax.get("taxable_value", unit_price * qty),
+                    cgst_amount=it_tax.get("cgst_amount", Decimal("0.00")),
+                    sgst_amount=it_tax.get("sgst_amount", Decimal("0.00")),
+                    igst_amount=it_tax.get("igst_amount", Decimal("0.00")),
+                    tax_amount=it_tax.get("tax_amount", Decimal("0.00")),
                     quantity=qty,
                     price=unit_price,
                 )
@@ -456,6 +736,9 @@ def update_order_status(
                             v_obj = db.session.get(ProductVariant, item.variant_id)
                             if v_obj:
                                 v_obj.stock += item.quantity
+                order.inventory_reservation_status = "released"
+                for rrow in InventoryReservation.query.filter_by(order_id=order.id, status="allocated").all():
+                    rrow.status = "released"
             user = db.session.get(User, order.user_id)
             if user:
                 user.loyalty_points = max(

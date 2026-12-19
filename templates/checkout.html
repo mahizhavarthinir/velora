@@ -98,12 +98,17 @@
       <div class="form-row-2">
         <div class="form-group">
           <label class="form-label" for="chkCity">City</label>
-          <input type="text" id="chkCity" class="input" placeholder="New York" required>
+          <input type="text" id="chkCity" class="input" placeholder="Bengaluru" required>
         </div>
         <div class="form-group">
-          <label class="form-label" for="chkPostal">PIN / Postal Code</label>
-          <input type="text" id="chkPostal" class="input" value="{{ delivery_pincode or '' }}" maxlength="6" placeholder="e.g. 560001" required>
+          <label class="form-label" for="chkState">State (For GST Breakdown)</label>
+          <input type="text" id="chkState" class="input" placeholder="e.g. Karnataka">
         </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="chkPostal">PIN / Postal Code</label>
+        <input type="text" id="chkPostal" class="input" value="{{ delivery_pincode or '' }}" maxlength="6" placeholder="e.g. 560001" required>
       </div>
 
       <!-- Delivery Speed / Quick Commerce Mode -->
@@ -213,6 +218,14 @@
       <div class="summary-row" id="chkCouponRow" style="display:none; color:var(--success);">
         <span>Coupon Discount</span>
         <strong id="chkCouponDisc">-{{ format_price(0) }}</strong>
+      </div>
+      <div class="summary-row" id="chkTaxableRow" style="display:none;">
+        <span>Taxable Value</span>
+        <strong id="chkTaxable">{{ format_price(0) }}</strong>
+      </div>
+      <div class="summary-row" id="chkGstRow" style="display:none;">
+        <span id="chkGstLabel">GST Tax</span>
+        <strong id="chkGst">{{ format_price(0) }}</strong>
       </div>
       <div class="summary-row" id="chkLoyaltyRow" style="display:none; color:var(--success);">
         <span>Loyalty Savings</span>

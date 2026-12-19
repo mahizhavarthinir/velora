@@ -160,6 +160,9 @@ class Product(db.Model):
     sku = db.Column(db.String(60), nullable=True, index=True)
     gtin_barcode = db.Column(db.String(64), nullable=True, index=True)
     country_of_origin = db.Column(db.String(80), nullable=True)
+    hsn_code = db.Column(db.String(20), nullable=True)
+    gst_rate = db.Column(db.Numeric(5, 2), nullable=True)
+    tax_inclusive = db.Column(db.Boolean, nullable=False, default=True)
     verification_status = db.Column(db.String(30), nullable=False, default="unverified")
     supplier_id = db.Column(
         db.Integer, db.ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
@@ -181,6 +184,7 @@ class Product(db.Model):
     subcategory = db.Column(db.String(80), nullable=True, index=True)
     variants = db.Column(db.Text, nullable=True)  # JSON {"colors": [], "sizes": [], "models": []}
     stock = db.Column(db.Integer, nullable=False, default=0)
+    reserved_stock = db.Column(db.Integer, nullable=False, default=0)
     rating = db.Column(db.Numeric(3, 2), nullable=True)
     review_count = db.Column(db.Integer, nullable=False, default=0)
     is_rating_verified = db.Column(db.Boolean, nullable=False, default=False)
@@ -274,6 +278,10 @@ class Product(db.Model):
         return default_variants
 
     @property
+    def available_stock(self) -> int:
+        return max(0, int(self.stock or 0) - int(self.reserved_stock or 0))
+
+    @property
     def active_flash_sale(self) -> bool:
         if not self.is_flash_sale or self.flash_sale_price is None:
             return False
@@ -323,6 +331,10 @@ class Product(db.Model):
             "sku": self.sku or f"VLR-{self.id:05d}",
             "gtin_barcode": self.gtin_barcode or None,
             "country_of_origin": self.country_of_origin or None,
+            "hsn_code": self.hsn_code or "",
+            "gst_rate": float(self.gst_rate) if self.gst_rate is not None else None,
+            "tax_inclusive": bool(self.tax_inclusive),
+            "tax_verified": self.gst_rate is not None,
             "verification_status": self.verification_status or "unverified",
             "supplier_id": self.supplier_id,
             "description": self.description,
@@ -345,7 +357,9 @@ class Product(db.Model):
             "variants": self.get_variants(),
             "variant_items": [v.to_dict() for v in (self.variant_records or [])],
             "stock": self.stock,
-            "in_stock": self.stock > 0,
+            "reserved_stock": int(self.reserved_stock or 0),
+            "available_stock": self.available_stock,
+            "in_stock": self.available_stock > 0,
             "is_rating_verified": has_verified_rating,
             "image_needs_review": bool(self.image_needs_review),
             "rating": float(self.rating) if has_verified_rating else None,

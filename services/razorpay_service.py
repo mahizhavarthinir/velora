@@ -13,18 +13,15 @@ from database import db
 from models.extras import Notification
 from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent
 from services.order_service import (
+    _release_reserved_rows_for_order,
     OrderError,
     finalize_verified_order_payment,
     generate_order_number,
     prepare_checkout_snapshot,
+    reserve_inventory_for_order,
 )
 from services.otp_service import notify_order_sms_event
-from services.quick_commerce_service import (
-    QuickCommerceError,
-    record_order_status_history,
-    release_center_stock_for_order,
-    reserve_center_stock_for_lines,
-)
+from services.quick_commerce_service import record_order_status_history
 
 RAZORPAY_API_BASE = "https://api.razorpay.com/v1"
 
@@ -174,6 +171,7 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
     while Order.query.filter_by(order_number=order_number).first() is not None:
         order_number = generate_order_number()
 
+    t_info = snap["tax_info"]
     order = Order(
         order_number=order_number,
         user_id=user_id,
@@ -192,7 +190,14 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
         total_amount=snap["total_amount"],
         shipping_address=snap["shipping_address"],
         city=snap["city"],
+        shipping_state=t_info["shipping_state"],
+        seller_state=t_info["seller_state"],
         postal_code=snap["postal_code"],
+        taxable_amount=t_info["taxable_amount"],
+        cgst_amount=t_info["cgst_amount"],
+        sgst_amount=t_info["sgst_amount"],
+        igst_amount=t_info["igst_amount"],
+        total_tax_amount=t_info["total_tax_amount"],
         delivery_date=snap["delivery_date"],
         delivery_slot=snap["delivery_slot"],
         estimated_delivery=snap["estimated_delivery"],
@@ -207,10 +212,11 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
     db.session.add(order)
     db.session.flush()
 
-    for entry in snap["line_specs"]:
+    for idx, entry in enumerate(snap["line_specs"]):
         product, qty, unit_price, variant = entry[0], entry[1], entry[2], entry[3]
         vid = entry[4] if len(entry) > 4 else None
         v_sku = entry[5] if len(entry) > 5 else None
+        it_tax = t_info["item_taxes"][idx] if idx < len(t_info["item_taxes"]) else {}
         db.session.add(
             OrderItem(
                 order_id=order.id,
@@ -220,22 +226,24 @@ def create_razorpay_order_for_cart(user_id: int, shipping_data: dict) -> dict:
                 variant_id=vid,
                 variant_sku=v_sku,
                 selected_variant=variant or "Standard",
+                hsn_code=it_tax.get("hsn_code") or None,
+                gst_rate=it_tax.get("gst_rate", Decimal("0.00")),
+                tax_inclusive=it_tax.get("tax_inclusive", True),
+                taxable_value=it_tax.get("taxable_value", unit_price * qty),
+                cgst_amount=it_tax.get("cgst_amount", Decimal("0.00")),
+                sgst_amount=it_tax.get("sgst_amount", Decimal("0.00")),
+                igst_amount=it_tax.get("igst_amount", Decimal("0.00")),
+                tax_amount=it_tax.get("tax_amount", Decimal("0.00")),
                 quantity=qty,
                 price=unit_price,
             )
         )
 
-    if snap.get("is_quick_commerce") and snap.get("fulfillment_center_id"):
-        try:
-            reserve_center_stock_for_lines(
-                center_id=snap["fulfillment_center_id"],
-                line_specs=snap["line_specs"],
-                reference_id=order.order_number,
-                actor_user_id=user_id,
-            )
-        except QuickCommerceError as err:
-            db.session.rollback()
-            raise OrderError(err.message, err.status_code)
+    try:
+        reserve_inventory_for_order(order, snap["line_specs"])
+    except OrderError:
+        db.session.rollback()
+        raise
 
     record_order_status_history(
         order,
@@ -386,8 +394,7 @@ def record_razorpay_failure_or_cancel(
     prev_status = tx.order.status
     tx.order.payment_status = "Cancelled" if cancelled else "Failed"
     tx.order.status = "Cancelled"
-    if tx.order.is_quick_commerce and tx.order.fulfillment_center_id:
-        release_center_stock_for_order(tx.order, from_reservation=True, actor_user_id=user_id)
+    _release_reserved_rows_for_order(tx.order, mark_expired=False)
     record_order_status_history(
         tx.order,
         prev_status,

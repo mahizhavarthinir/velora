@@ -245,9 +245,61 @@
     let giftCardCredit = 0;
     let activeGiftCardCode = "";
     let quickShippingOverride = null;
+    let lastServerQuote = null;
 
     function recalcCheckoutTotals() {
       if (!cartSummary) return;
+      const fmt = (n) => window.VeloraCurrency ? window.VeloraCurrency.format(n) : `\u20B9${Number(n).toFixed(2)}`;
+      if (lastServerQuote) {
+        document.getElementById("chkSubtotal").textContent = fmt(lastServerQuote.subtotal);
+        document.getElementById("chkShipping").textContent =
+          lastServerQuote.shipping_cost === 0 ? "Free" : fmt(lastServerQuote.shipping_cost);
+
+        const cRow = document.getElementById("chkCouponRow");
+        if (lastServerQuote.discount_amount > 0) {
+          cRow.style.display = "flex";
+          document.getElementById("chkCouponDisc").textContent = `-${fmt(lastServerQuote.discount_amount)}`;
+        } else {
+          cRow.style.display = "none";
+        }
+
+        const taxRow = document.getElementById("chkTaxableRow");
+        const gstRow = document.getElementById("chkGstRow");
+        if (taxRow && gstRow) {
+          if (lastServerQuote.total_tax_amount > 0) {
+            taxRow.style.display = "flex";
+            gstRow.style.display = "flex";
+            document.getElementById("chkTaxable").textContent = fmt(lastServerQuote.taxable_amount);
+            document.getElementById("chkGstLabel").textContent = lastServerQuote.is_intra_state
+              ? `GST (CGST ${fmt(lastServerQuote.cgst_amount)} + SGST ${fmt(lastServerQuote.sgst_amount)})`
+              : "GST (IGST)";
+            document.getElementById("chkGst").textContent = fmt(lastServerQuote.total_tax_amount);
+          } else {
+            taxRow.style.display = "none";
+            gstRow.style.display = "none";
+          }
+        }
+
+        const lRow = document.getElementById("chkLoyaltyRow");
+        if (lastServerQuote.loyalty_discount > 0) {
+          lRow.style.display = "flex";
+          document.getElementById("chkLoyaltyDisc").textContent = `-${fmt(lastServerQuote.loyalty_discount)}`;
+        } else {
+          lRow.style.display = "none";
+        }
+
+        const gRow = document.getElementById("chkGiftRow");
+        if (lastServerQuote.gift_card_amount > 0) {
+          gRow.style.display = "flex";
+          document.getElementById("chkGiftDisc").textContent = `-${fmt(lastServerQuote.gift_card_amount)}`;
+        } else {
+          gRow.style.display = "none";
+        }
+
+        document.getElementById("chkTotal").textContent = fmt(lastServerQuote.total_amount);
+        return;
+      }
+
       const subtotal = cartSummary.subtotal;
       const modeEl = document.getElementById("chkDeliveryMode");
       const shipping =
@@ -267,7 +319,6 @@
 
       const appliedGift = Math.min(giftCardCredit, running);
       running = Math.max(0, running - appliedGift);
-      const fmt = (n) => window.VeloraCurrency ? window.VeloraCurrency.format(n) : `\u20B9${Number(n).toFixed(2)}`;
 
       document.getElementById("chkSubtotal").textContent = fmt(subtotal);
       document.getElementById("chkShipping").textContent =
@@ -298,6 +349,37 @@
       }
 
       document.getElementById("chkTotal").textContent = fmt(running);
+    }
+
+    async function refreshServerQuote() {
+      const postal = (document.getElementById("chkPostal")?.value || "").trim();
+      const stateVal = (document.getElementById("chkState")?.value || "").trim();
+      const modeVal = document.getElementById("chkDeliveryMode")?.value || "standard";
+      const loyaltyToggleEl = document.getElementById("chkUseLoyalty");
+      try {
+        const res = await fetch("/api/checkout/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            customer_name: (document.getElementById("chkName")?.value || "Customer").trim(),
+            customer_email: (document.getElementById("chkEmail")?.value || "guest@velora.com").trim(),
+            customer_phone: (document.getElementById("chkPhone")?.value || "9999999999").trim(),
+            shipping_address: (document.getElementById("chkAddress")?.value || "Preview").trim(),
+            city: (document.getElementById("chkCity")?.value || "Bengaluru").trim(),
+            shipping_state: stateVal,
+            postal_code: postal || "560001",
+            coupon_code: activeCouponCode || document.getElementById("chkCouponCode")?.value.trim().toUpperCase(),
+            gift_card_code: activeGiftCardCode || document.getElementById("chkGiftCardCode")?.value.trim().toUpperCase(),
+            use_loyalty_points: loyaltyToggleEl ? loyaltyToggleEl.checked : false,
+            delivery_mode: modeVal,
+          }),
+        });
+        const qData = await res.json();
+        if (res.ok) {
+          lastServerQuote = qData;
+          recalcCheckoutTotals();
+        }
+      } catch {}
     }
 
     // Saved address quick-fill
@@ -355,8 +437,10 @@
 
     const chkPostalEl = document.getElementById("chkPostal");
     const chkModeEl = document.getElementById("chkDeliveryMode");
-    if (chkPostalEl) chkPostalEl.addEventListener("change", checkQuickCommerceServiceability);
-    if (chkModeEl) chkModeEl.addEventListener("change", checkQuickCommerceServiceability);
+    const chkStateEl = document.getElementById("chkState");
+    if (chkPostalEl) chkPostalEl.addEventListener("change", () => { checkQuickCommerceServiceability(); refreshServerQuote(); });
+    if (chkModeEl) chkModeEl.addEventListener("change", () => { checkQuickCommerceServiceability(); refreshServerQuote(); });
+    if (chkStateEl) chkStateEl.addEventListener("change", refreshServerQuote);
 
     try {
       const res = await fetch("/api/cart");
@@ -404,6 +488,7 @@
       }
       recalcCheckoutTotals();
       checkQuickCommerceServiceability();
+      refreshServerQuote();
       window.addEventListener("velora:currency-changed", () => {
         recalcCheckoutTotals();
         window.VeloraCurrency.refreshAllDomPrices();
@@ -433,6 +518,7 @@
         statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraUI.escapeHtml(data.message)}</span>`;
       }
       recalcCheckoutTotals();
+      refreshServerQuote();
     });
 
     document.getElementById("chkApplyGiftBtn").addEventListener("click", async () => {
@@ -454,6 +540,7 @@
         statusEl.innerHTML = `<span style="color:var(--success); font-weight:600;">${window.VeloraCurrency.format(giftCardCredit)} gift balance applied!</span>`;
       }
       recalcCheckoutTotals();
+      refreshServerQuote();
     });
 
     window.addEventListener("velora:currency-changed", () => {
@@ -463,7 +550,7 @@
 
     const loyaltyToggle = document.getElementById("chkUseLoyalty");
     if (loyaltyToggle) {
-      loyaltyToggle.addEventListener("change", recalcCheckoutTotals);
+      loyaltyToggle.addEventListener("change", () => { recalcCheckoutTotals(); refreshServerQuote(); });
     }
 
     function getIdempotencyKey() {
@@ -508,10 +595,12 @@
         customer_phone: document.getElementById("chkPhone").value.trim(),
         shipping_address: document.getElementById("chkAddress").value.trim(),
         city: document.getElementById("chkCity").value.trim(),
+        shipping_state: document.getElementById("chkState") ? document.getElementById("chkState").value.trim() : "",
         postal_code: document.getElementById("chkPostal").value.trim(),
         delivery_date: document.getElementById("chkDeliveryDate").value,
         delivery_slot: document.getElementById("chkDeliverySlot").value,
         delivery_mode: document.getElementById("chkDeliveryMode") ? document.getElementById("chkDeliveryMode").value : "standard",
+        idempotency_key: getIdempotencyKey(),
         payment_method: document.getElementById("chkPaymentMethod").value,
         coupon_code: activeCouponCode || document.getElementById("chkCouponCode").value.trim().toUpperCase(),
         gift_card_code: activeGiftCardCode || document.getElementById("chkGiftCardCode").value.trim().toUpperCase(),
