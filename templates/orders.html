@@ -40,7 +40,7 @@
 
 <!-- Return / Refund Modal -->
 <div class="modal-backdrop" id="returnRequestModal" aria-hidden="true">
-  <div class="modal-dialog" style="max-width:480px;">
+  <div class="modal-dialog" style="max-width:500px;">
     <div class="modal-header">
       <h3 style="font-size:1.2rem;">Request Return or Refund</h3>
       <button type="button" class="icon-btn" id="closeReturnModalBtn">&times;</button>
@@ -48,15 +48,35 @@
     <form id="returnRequestForm" novalidate>
       <input type="hidden" id="returnOrderId">
       <div class="form-group">
-        <label class="form-label" for="returnType">Request Type</label>
-        <select id="returnType" class="select">
-          <option value="Return">Return &amp; Replacement / Refund</option>
-          <option value="Refund">Refund Only</option>
-        </select>
+        <label class="form-label" for="returnOrderItemSelect">Item to Return</label>
+        <select id="returnOrderItemSelect" class="select"></select>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label class="form-label" for="returnType">Request Type</label>
+          <select id="returnType" class="select">
+            <option value="Return">Return &amp; Refund</option>
+            <option value="Refund">Refund Only</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="returnReasonCode">Return Reason</label>
+          <select id="returnReasonCode" class="select">
+            <option value="damaged">Damaged Product</option>
+            <option value="defective">Defective / Not Working</option>
+            <option value="incorrect_item">Incorrect Item Received</option>
+            <option value="size_issue">Size / Fit Issue</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
       </div>
       <div class="form-group">
-        <label class="form-label" for="returnReason">Reason</label>
-        <textarea id="returnReason" class="textarea" rows="3" placeholder="Tell us why you would like to return or refund this order..." required></textarea>
+        <label class="form-label" for="returnReason">Description</label>
+        <textarea id="returnReason" class="textarea" rows="3" placeholder="Tell us what went wrong (at least 8 characters)..." required></textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="returnEvidenceFile">Supporting Photo (Optional)</label>
+        <input type="file" id="returnEvidenceFile" class="input" accept="image/png,image/jpeg,image/webp">
       </div>
       <div class="form-error" id="returnFormError" style="margin-bottom:10px;"></div>
       <button type="submit" class="btn btn--primary btn--full">Submit Request</button>
@@ -158,8 +178,18 @@ document.addEventListener("DOMContentLoaded", async () => {
       <div class="summary-row summary-row--total"><span>${order.payment_status === "Paid" || order.payment_status === "Demo Paid" ? "Total Paid" : "Order Total (" + window.VeloraUI.escapeHtml(order.payment_status || "Pending") + ")"}</span><span>${window.VeloraCurrency.format(order.total_amount)}</span></div>
       ${order.razorpay_payment_id ? `<div style="font-size:0.78rem; color:var(--muted); margin-top:6px;">Razorpay Payment ID: <code>${window.VeloraUI.escapeHtml(order.razorpay_payment_id)}</code></div>` : ""}
       <div style="margin-top:16px; display:flex; gap:10px; justify-content:flex-end;">
-        ${["Paid", "Demo Paid", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--dark btn--sm">Download PDF Invoice</a>` : ""}
+        ${["Paid", "Demo Paid", "Partially Refunded", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--dark btn--sm">Download PDF Invoice</a>` : ""}
       </div>
+      ${(order.refund_transactions && order.refund_transactions.length) ? `
+      <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border); font-size:0.84rem;">
+        <strong>Refund Progress:</strong>
+        ${order.refund_transactions.map(rf => `
+          <div style="margin-top:6px; padding:8px; background:var(--surface-subtle); border-radius:6px;">
+            <strong>${window.VeloraCurrency.format(rf.amount)}</strong> &middot; ${window.VeloraUI.escapeHtml(rf.refund_mode)} &middot; <span class="pill">${window.VeloraUI.escapeHtml(rf.status)}</span>
+            ${rf.provider_refund_id || rf.manual_reference ? `<div style="font-size:0.76rem; color:var(--muted);">Ref: <code>${window.VeloraUI.escapeHtml(rf.provider_refund_id || rf.manual_reference)}</code></div>` : ""}
+          </div>
+        `).join("")}
+      </div>` : ""}
     `;
     modal.classList.add("is-open");
 
@@ -227,9 +257,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             `).join("")}
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:8px;">
-            ${["Paid", "Demo Paid", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--outline btn--sm">PDF Invoice</a>` : ""}
+            ${["Paid", "Demo Paid", "Partially Refunded", "Refunded"].includes(order.payment_status) ? `<a href="/api/orders/${order.id}/invoice" class="btn btn--outline btn--sm">PDF Invoice</a>` : ""}
             <button type="button" class="btn btn--outline btn--sm js-view-order" data-order-id="${order.id}">Track Timeline</button>
-            ${(order.status === "Pending" || order.status === "Confirmed") ? `<button type="button" class="btn btn--danger btn--sm js-cancel-order" data-order-id="${order.id}">Cancel Order</button>` : ""}
+            ${(["Pending", "Confirmed", "Processing"].includes(order.status)) ? `<button type="button" class="btn btn--danger btn--sm js-cancel-order" data-order-id="${order.id}">Cancel Order</button>` : ""}
             ${(order.status === "Delivered" && (!order.return_requests || order.return_requests.length === 0)) ? `<button type="button" class="btn btn--accent btn--sm js-request-return" data-order-id="${order.id}">Return / Refund</button>` : ""}
           </div>
         </div>
@@ -237,7 +267,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); font-size:0.84rem;">
             <strong>Return/Refund Status:</strong>
             <span class="status-badge status-badge--${order.return_requests[0].status}">${order.return_requests[0].status}</span>
-            <span style="color:var(--muted); margin-left:6px;">${window.VeloraUI.escapeHtml(order.return_requests[0].reason)}</span>
+            <span style="color:var(--muted); margin-left:6px;">${window.VeloraUI.escapeHtml(order.return_requests[0].pickup_status || "")} &middot; ${window.VeloraUI.escapeHtml(order.return_requests[0].reason)}</span>
           </div>` : ""}
       </article>
     `).join("");
@@ -274,6 +304,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (retBtn) {
       document.getElementById("returnOrderId").value = retBtn.dataset.orderId;
       document.getElementById("returnFormError").textContent = "";
+      const itemSel = document.getElementById("returnOrderItemSelect");
+      if (itemSel) {
+        const dRes = await fetch(`/api/orders/${retBtn.dataset.orderId}`);
+        const dData = dRes.ok ? await dRes.json() : {};
+        const items = (dData.order && dData.order.items) || [];
+        itemSel.innerHTML = `<option value="">Entire Order</option>` +
+          items.filter(it => (it.active_quantity ?? it.quantity) > 0).map(it => `<option value="${it.id}">${window.VeloraUI.escapeHtml(it.product_name)} (Qty: ${it.active_quantity ?? it.quantity})</option>`).join("");
+      }
       returnModal.classList.add("is-open");
     }
   });
@@ -282,13 +320,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     const errEl = document.getElementById("returnFormError");
     errEl.textContent = "";
+    let evidenceUrl = "";
+    const fileInput = document.getElementById("returnEvidenceFile");
+    if (fileInput && fileInput.files && fileInput.files[0]) {
+      const fd = new FormData();
+      fd.append("image", fileInput.files[0]);
+      const upRes = await fetch("/api/returns/upload-evidence", { method: "POST", body: fd });
+      const upData = await upRes.json();
+      if (!upRes.ok) {
+        errEl.textContent = upData.error || "Could not upload supporting image.";
+        return;
+      }
+      evidenceUrl = upData.image_url || "";
+    }
+    const itemIdVal = document.getElementById("returnOrderItemSelect")?.value || "";
     const res = await fetch("/api/returns", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         order_id: Number(document.getElementById("returnOrderId").value),
+        order_item_id: itemIdVal ? Number(itemIdVal) : null,
         request_type: document.getElementById("returnType").value,
+        reason_code: document.getElementById("returnReasonCode")?.value || "other",
         reason: document.getElementById("returnReason").value.trim(),
+        evidence_image_url: evidenceUrl,
       }),
     });
     const data = await res.json();

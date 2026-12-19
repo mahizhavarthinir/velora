@@ -82,6 +82,7 @@ class Order(db.Model):
     inventory_finalized = db.Column(db.Boolean, nullable=False, default=False)
     inventory_reservation_status = db.Column(db.String(30), nullable=False, default="none")
     reservation_expires_at = db.Column(db.DateTime, nullable=True)
+    total_refunded_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     idempotency_key = db.Column(db.String(120), unique=True, nullable=True, index=True)
     status = db.Column(db.String(30), nullable=False, default="Pending", index=True)
     created_at = db.Column(
@@ -121,6 +122,12 @@ class Order(db.Model):
     fulfillment_center = db.relationship("FulfillmentCenter")
     delivery_zone = db.relationship("DeliveryZone")
     delivery_partner = db.relationship("DeliveryPartner")
+    refunds = db.relationship(
+        "RefundTransaction",
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="RefundTransaction.created_at.desc()",
+    )
 
     __table_args__ = (
         db.CheckConstraint("total_amount >= 0", name="ck_orders_total_nonneg"),
@@ -181,6 +188,8 @@ class Order(db.Model):
             "delivery_proof_note": self.delivery_proof_note or "",
             "inventory_reservation_status": self.inventory_reservation_status or "none",
             "reservation_expires_at": self.reservation_expires_at.isoformat() if self.reservation_expires_at else None,
+            "total_refunded_amount": float(self.total_refunded_amount or 0),
+            "refund_transactions": [rf.to_dict() for rf in (self.refunds or [])],
             "latest_payment": self.payments[0].to_dict() if self.payments else None,
             "status": self.status,
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -225,6 +234,10 @@ class OrderItem(db.Model):
     igst_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     tax_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0.00)
     quantity = db.Column(db.Integer, nullable=False)
+    cancelled_quantity = db.Column(db.Integer, nullable=False, default=0)
+    returned_quantity = db.Column(db.Integer, nullable=False, default=0)
+    item_status = db.Column(db.String(30), nullable=False, default="Active")
+    cancellation_reason = db.Column(db.String(255), nullable=True)
     price = db.Column(db.Numeric(10, 2), nullable=False)
 
     order = db.relationship("Order", back_populates="items")
@@ -254,6 +267,11 @@ class OrderItem(db.Model):
             "igst_amount": float(self.igst_amount or 0),
             "tax_amount": float(self.tax_amount or 0),
             "quantity": self.quantity,
+            "cancelled_quantity": int(self.cancelled_quantity or 0),
+            "returned_quantity": int(self.returned_quantity or 0),
+            "active_quantity": max(0, int(self.quantity or 0) - int(self.cancelled_quantity or 0)),
+            "item_status": self.item_status or "Active",
+            "cancellation_reason": self.cancellation_reason or "",
             "price": float(self.price),
             "line_total": round(float(self.price) * self.quantity, 2),
         }
@@ -344,3 +362,88 @@ class PaymentWebhookEvent(db.Model):
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+
+
+class RefundTransaction(db.Model):
+    __tablename__ = "refund_transactions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    payment_transaction_id = db.Column(
+        db.Integer,
+        db.ForeignKey("payment_transactions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    return_request_id = db.Column(
+        db.Integer,
+        db.ForeignKey("return_requests.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    refund_mode = db.Column(db.String(30), nullable=False, default="razorpay")
+    refund_type = db.Column(db.String(20), nullable=False, default="full")
+    amount = db.Column(db.Numeric(10, 2), nullable=False)
+    amount_paise = db.Column(db.Integer, nullable=False, default=0)
+    reason = db.Column(db.String(255), nullable=False)
+    admin_notes = db.Column(db.String(300), nullable=True)
+    provider_refund_id = db.Column(db.String(100), nullable=True, index=True)
+    manual_reference = db.Column(db.String(120), nullable=True)
+    status = db.Column(db.String(30), nullable=False, default="pending", index=True)
+    failure_reason = db.Column(db.String(255), nullable=True)
+    idempotency_key = db.Column(db.String(120), unique=True, nullable=True, index=True)
+    processed_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    processed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    order = db.relationship("Order", back_populates="refunds")
+
+    __table_args__ = (
+        db.CheckConstraint("amount > 0", name="ck_refund_tx_amount_pos"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "order_number": self.order.order_number if self.order else "",
+            "customer_name": self.order.customer_name if self.order else "",
+            "customer_email": self.order.customer_email if self.order else "",
+            "payment_transaction_id": self.payment_transaction_id,
+            "return_request_id": self.return_request_id,
+            "user_id": self.user_id,
+            "refund_mode": self.refund_mode,
+            "refund_type": self.refund_type,
+            "amount": float(self.amount or 0),
+            "amount_paise": int(self.amount_paise or 0),
+            "reason": self.reason,
+            "admin_notes": self.admin_notes or "",
+            "provider_refund_id": self.provider_refund_id or "",
+            "manual_reference": self.manual_reference or "",
+            "status": self.status,
+            "failure_reason": self.failure_reason or "",
+            "idempotency_key": self.idempotency_key or "",
+            "processed_at": self.processed_at.isoformat() if self.processed_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }

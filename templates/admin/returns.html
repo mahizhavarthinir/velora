@@ -1,22 +1,57 @@
 {% extends "admin/base_admin.html" %}
-{% block title %}Returns &amp; Refunds — VELORA Admin{% endblock %}
-{% block page_heading %}Return &amp; Refund Management{% endblock %}
+{% block title %}Returns, Cancellations &amp; Refunds — VELORA Admin{% endblock %}
+{% block page_heading %}Returns, Cancellations, Inspections &amp; Refunds{% endblock %}
 
 {% block admin_content %}
-<div class="table-card">
+<div class="card-panel" style="margin-bottom:20px;">
+  <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:end;">
+    <div>
+      <label class="form-label" for="retFilterSearch">Order / Customer Search</label>
+      <input type="search" id="retFilterSearch" class="input" placeholder="Order #, email, reason..." style="width:220px;">
+    </div>
+    <div>
+      <label class="form-label" for="retFilterStatus">Return Status</label>
+      <select id="retFilterStatus" class="select" style="width:180px;">
+        <option value="All">All Statuses</option>
+        <option value="Requested">Requested</option>
+        <option value="Approved">Approved</option>
+        <option value="Pickup Scheduled">Pickup Scheduled</option>
+        <option value="Picked Up">Picked Up</option>
+        <option value="Received">Received</option>
+        <option value="Inspected">Inspected</option>
+        <option value="Refund Approved">Refund Approved</option>
+        <option value="Refunded">Refunded</option>
+        <option value="Rejected">Rejected</option>
+        <option value="Cancelled">Cancelled</option>
+        <option value="Failed">Failed</option>
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="retFilterFrom">From</label>
+      <input type="date" id="retFilterFrom" class="input">
+    </div>
+    <div>
+      <label class="form-label" for="retFilterTo">To</label>
+      <input type="date" id="retFilterTo" class="input">
+    </div>
+    <button type="button" id="retApplyFiltersBtn" class="btn btn--primary btn--sm">Apply Filters</button>
+  </div>
+</div>
+
+<div class="table-card" style="margin-bottom:24px;">
   <div class="table-card__header">
-    <h2 style="font-size:1.08rem; font-weight:700;">Customer Return &amp; Refund Requests</h2>
+    <h2 style="font-size:1.08rem; font-weight:700;">Customer Return Requests &amp; Inspection Disposition</h2>
   </div>
   <div class="table-wrap">
     <table class="data-table">
       <thead>
         <tr>
-          <th>Order ID</th>
-          <th>Type</th>
-          <th>Reason</th>
-          <th>Date</th>
-          <th>Status</th>
-          <th>Update Status</th>
+          <th>Order &amp; Item</th>
+          <th>Reason &amp; Evidence</th>
+          <th>Pickup / Status</th>
+          <th>Inspection &amp; Inventory</th>
+          <th>Update Lifecycle</th>
+          <th>Refund Action</th>
         </tr>
       </thead>
       <tbody id="adminReturnsBody">
@@ -24,5 +59,75 @@
       </tbody>
     </table>
   </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:18px; margin-bottom:24px;">
+  <div class="table-card">
+    <div class="table-card__header"><h2 style="font-size:1.05rem;">Cancellation Requests</h2></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Order / Scope</th>
+            <th>Reason</th>
+            <th>Status &amp; Stock</th>
+            <th>Review</th>
+          </tr>
+        </thead>
+        <tbody id="adminCancellationsBody">
+          <tr><td colspan="4" style="color:var(--muted);">Loading cancellation history...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="table-card">
+    <div class="table-card__header">
+      <h2 style="font-size:1.05rem;">Refund Transactions</h2>
+      <select id="adminRefundStatusFilter" class="select" style="width:140px;">
+        <option value="all">All Refunds</option>
+        <option value="processed">Processed</option>
+        <option value="pending">Pending</option>
+        <option value="failed">Failed</option>
+      </select>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Order &amp; Mode</th>
+            <th>Amount</th>
+            <th>Reference</th>
+            <th>Status</th>
+            <th>Settle</th>
+          </tr>
+        </thead>
+        <tbody id="adminRefundsBody">
+          <tr><td colspan="5" style="color:var(--muted);">Loading refunds...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="card-panel">
+  <h2 style="font-size:1.05rem; margin-bottom:12px;">Category Return Policy Configuration</h2>
+  <form id="returnPolicyForm" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; align-items:end;">
+    <div>
+      <label class="form-label" for="rpCategory">Category (* = Default)</label>
+      <input type="text" id="rpCategory" class="input" value="*" required>
+    </div>
+    <div>
+      <label class="form-label" for="rpWindowDays">Return Window (Days)</label>
+      <input type="number" id="rpWindowDays" class="input" min="0" max="90" value="7">
+    </div>
+    <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+      <input type="checkbox" id="rpReturnable" checked> Returnable
+    </label>
+    <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+      <input type="checkbox" id="rpProofRequired"> Proof Image Required
+    </label>
+    <button type="submit" class="btn btn--dark btn--sm">Save Return Policy</button>
+  </form>
 </div>
 {% endblock %}

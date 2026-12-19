@@ -185,6 +185,7 @@ class Product(db.Model):
     variants = db.Column(db.Text, nullable=True)  # JSON {"colors": [], "sizes": [], "models": []}
     stock = db.Column(db.Integer, nullable=False, default=0)
     reserved_stock = db.Column(db.Integer, nullable=False, default=0)
+    damaged_quarantine_stock = db.Column(db.Integer, nullable=False, default=0)
     rating = db.Column(db.Numeric(3, 2), nullable=True)
     review_count = db.Column(db.Integer, nullable=False, default=0)
     is_rating_verified = db.Column(db.Boolean, nullable=False, default=False)
@@ -358,6 +359,7 @@ class Product(db.Model):
             "variant_items": [v.to_dict() for v in (self.variant_records or [])],
             "stock": self.stock,
             "reserved_stock": int(self.reserved_stock or 0),
+            "damaged_quarantine_stock": int(self.damaged_quarantine_stock or 0),
             "available_stock": self.available_stock,
             "in_stock": self.available_stock > 0,
             "is_rating_verified": has_verified_rating,

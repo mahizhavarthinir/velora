@@ -411,69 +411,21 @@ def record_razorpay_failure_or_cancel(
 def refund_razorpay_payment(
     tx_id: int, amount_rupees: float | None = None, reason: str = ""
 ) -> dict:
-    """Process idempotent refund via Razorpay Refund API (or dev fallback only for demo gateway)."""
+    """Process idempotent full/partial refund via unified RefundTransaction engine."""
+    from services.refund_return_service import PostPurchaseError, process_refund_request
+
     tx = db.session.get(PaymentTransaction, tx_id)
     if not tx or not tx.order:
         raise OrderError("Payment transaction not found.", 404)
-    if tx.status == "refunded":
-        raise OrderError("Payment transaction has already been refunded.", 409)
-    if tx.status not in ("captured", "demo_paid"):
-        raise OrderError(
-            f"Cannot refund transaction in status '{tx.status}'. Only captured/paid orders can be refunded.",
-            400,
+    try:
+        return process_refund_request(
+            order_id=tx.order_id,
+            payment_transaction_id=tx.id,
+            amount_rupees=amount_rupees,
+            reason=reason or "Admin requested refund",
         )
-
-    full_rupees = Decimal(f"{float(tx.amount):.2f}")
-    req_rupees = (
-        Decimal(f"{float(amount_rupees):.2f}")
-        if amount_rupees not in (None, "")
-        else full_rupees
-    )
-    if req_rupees <= Decimal("0.00") or req_rupees > full_rupees:
-        raise OrderError("Invalid refund amount.", 400)
-    refund_paise = int((req_rupees * Decimal("100")).to_integral_value())
-
-    refund_id = f"DEMO-RFND-{tx.id}"
-    if tx.gateway == "razorpay":
-        if not tx.razorpay_payment_id:
-            raise OrderError("Cannot refund Razorpay order with missing payment ID.", 400)
-        resp = _razorpay_api_call(
-            "POST",
-            f"/payments/{tx.razorpay_payment_id}/refund",
-            {
-                "amount": refund_paise,
-                "speed": "normal",
-                "notes": {"reason": (reason or "Admin requested refund")[:200], "velora_tx_id": str(tx.id)},
-            },
-        )
-        refund_id = str(resp.get("id") or "").strip()
-        if not refund_id:
-            raise OrderError("Razorpay refund response missing refund ID.", 502)
-
-    now = datetime.now(timezone.utc)
-    tx.refund_id = refund_id
-    tx.refund_amount = req_rupees
-    tx.status = "refunded"
-    tx.refunded_at = now
-
-    order = tx.order
-    order.payment_status = "Refunded"
-    db.session.add(
-        Notification(
-            user_id=order.user_id,
-            title=f"Refund Processed ({order.order_number})",
-            message=f"Refund of ₹{float(req_rupees):,.2f} initiated (Ref: {refund_id}).",
-            link="/orders",
-        )
-    )
-    db.session.commit()
-
-    notify_order_sms_event(
-        order,
-        "refund_update",
-        extra_note=f"Refund of Rs.{float(req_rupees):,.0f} processed (Ref: {refund_id}).",
-    )
-    return {"transaction": tx.to_dict(), "order": order.to_dict()}
+    except PostPurchaseError as err:
+        raise OrderError(err.message, err.status_code)
 
 
 def reconcile_razorpay_transaction(tx_id: int) -> dict:
@@ -601,27 +553,86 @@ def process_razorpay_webhook_event(event_id: str, payload: dict) -> dict:
         if not was_failed and tx.status == "failed":
             notify_order_sms_event(tx.order, "payment_failed", extra_note=tx.failure_reason or "")
 
-    elif event_type in ("refund.created", "refund.processed"):
-        ref_id = str(r_entity.get("id") or tx.refund_id or "")
+    elif event_type in ("refund.created", "refund.processed", "refund.failed"):
+        from models.order import RefundTransaction
+
+        ref_id = str(r_entity.get("id") or tx.refund_id or "").strip()
         ref_amt_paise = r_entity.get("amount")
         ref_rupees = (
-            Decimal(ref_amt_paise) / Decimal("100")
+            (Decimal(ref_amt_paise) / Decimal("100")).quantize(Decimal("0.01"))
             if ref_amt_paise is not None
             else Decimal(f"{float(tx.amount):.2f}")
         )
-        was_refunded = tx.status == "refunded"
-        tx.refund_id = ref_id or tx.refund_id
-        tx.refund_amount = ref_rupees
-        tx.status = "refunded"
-        tx.refunded_at = tx.refunded_at or now
-        tx.order.payment_status = "Refunded"
-        db.session.commit()
-        if not was_refunded:
-            notify_order_sms_event(
-                tx.order,
-                "refund_update",
-                extra_note=f"Refund of Rs.{float(ref_rupees):,.0f} confirmed (Ref: {tx.refund_id}).",
+        if event_type == "refund.failed":
+            fail_msg = str(r_entity.get("failure_reason") or "Refund failed at gateway.")[:255]
+            rf = RefundTransaction.query.filter_by(provider_refund_id=ref_id).first() if ref_id else None
+            if rf and rf.status != "processed":
+                rf.status = "failed"
+                rf.failure_reason = fail_msg
+            elif not rf:
+                db.session.add(
+                    RefundTransaction(
+                        order_id=tx.order_id,
+                        payment_transaction_id=tx.id,
+                        user_id=tx.user_id,
+                        refund_mode="razorpay",
+                        refund_type="partial" if ref_rupees < Decimal(f"{float(tx.amount):.2f}") else "full",
+                        amount=ref_rupees,
+                        amount_paise=int(ref_amt_paise or tx.amount_paise or 0),
+                        reason="Webhook refund failed",
+                        provider_refund_id=ref_id or None,
+                        status="failed",
+                        failure_reason=fail_msg,
+                    )
+                )
+            db.session.commit()
+        else:
+            existing_rf = (
+                RefundTransaction.query.filter_by(provider_refund_id=ref_id).first()
+                if ref_id
+                else None
             )
+            already_counted = existing_rf is not None and existing_rf.status == "processed"
+            was_refunded = tx.status == "refunded"
+            if not already_counted:
+                if existing_rf:
+                    existing_rf.status = "processed"
+                    existing_rf.processed_at = existing_rf.processed_at or now
+                else:
+                    capped_amt = min(ref_rupees, max(Decimal("0.00"), Decimal(f"{float(tx.amount):.2f}") - Decimal(f"{float(tx.refund_amount or 0):.2f}")))
+                    if capped_amt > Decimal("0.00"):
+                        db.session.add(
+                            RefundTransaction(
+                                order_id=tx.order_id,
+                                payment_transaction_id=tx.id,
+                                user_id=tx.user_id,
+                                refund_mode="razorpay",
+                                refund_type="partial" if capped_amt < Decimal(f"{float(tx.amount):.2f}") else "full",
+                                amount=capped_amt,
+                                amount_paise=int((capped_amt * Decimal("100")).to_integral_value()),
+                                reason="Synced via Razorpay webhook",
+                                provider_refund_id=ref_id or None,
+                                status="processed",
+                                processed_at=now,
+                            )
+                        )
+                        tx.refund_amount = min(
+                            Decimal(f"{float(tx.amount):.2f}"),
+                            Decimal(f"{float(tx.refund_amount or 0):.2f}") + capped_amt,
+                        )
+                        tx.order.total_refunded_amount = tx.refund_amount
+            full_refund = Decimal(f"{float(tx.refund_amount or 0):.2f}") >= Decimal(f"{float(tx.amount):.2f}")
+            tx.refund_id = ref_id or tx.refund_id
+            tx.status = "refunded" if full_refund else "partially_refunded"
+            tx.refunded_at = tx.refunded_at or now
+            tx.order.payment_status = "Refunded" if full_refund else "Partially Refunded"
+            db.session.commit()
+            if not was_refunded and not already_counted:
+                notify_order_sms_event(
+                    tx.order,
+                    "refund_update",
+                    extra_note=f"Refund of Rs.{float(ref_rupees):,.0f} confirmed (Ref: {tx.refund_id}).",
+                )
     else:
         db.session.commit()
 

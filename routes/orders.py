@@ -1,11 +1,13 @@
 import json
+import os
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, stream_with_context, url_for
 from database import db
-from models.extras import Address, Notification, ReturnRequest
+from models.extras import Address, CancellationRequest, Notification, ReturnRequest
 from models.operations import OrderStatusHistory
-from models.order import Order
+from models.order import Order, RefundTransaction
 from services.auth_service import admin_required, get_current_user, login_required
 from services.invoice_service import generate_order_invoice_pdf
 from services.order_service import (
@@ -24,7 +26,13 @@ from services.razorpay_service import (
     verify_and_capture_razorpay_payment,
     verify_webhook_signature,
 )
-from services.security_service import record_audit_log
+from services.refund_return_service import (
+    PostPurchaseError,
+    cancel_order_or_item,
+    create_customer_return_request,
+    get_effective_return_policy,
+)
+from services.security_service import check_rate_limit, record_audit_log, validate_image_upload
 
 orders_bp = Blueprint("orders", __name__)
 
@@ -386,19 +394,60 @@ def api_update_order_status(order_id: int):
 @login_required
 def api_cancel_order(order_id: int):
     user = get_current_user()
+    if user.role == "delivery_partner":
+        return jsonify({"error": "Delivery partners cannot cancel customer orders."}), 403
+
+    allowed, retry_after = check_rate_limit("order_cancel", str(user.id), limit=20, window_seconds=300)
+    if not allowed:
+        return jsonify({"error": f"Too many cancellation requests. Wait {retry_after}s."}), 429
+
     data = request.get_json(silent=True) or {}
-    reason = data.get("reason", "")
+    raw_item_id = data.get("order_item_id")
+    item_id = int(raw_item_id) if raw_item_id not in (None, "") else None
+    raw_qty = data.get("quantity") or data.get("cancel_quantity")
+    cancel_qty = int(raw_qty) if raw_qty not in (None, "") else None
+
     try:
-        order = cancel_customer_order(order_id, user.id, reason)
-    except OrderError as err:
+        result = cancel_order_or_item(
+            order_id=order_id,
+            user_id=user.id,
+            order_item_id=item_id,
+            cancel_quantity=cancel_qty,
+            reason_code=data.get("reason_code") or "changed_mind",
+            reason_text=data.get("reason") or "",
+        )
+    except PostPurchaseError as err:
         return jsonify({"error": err.message}), err.status_code
 
-    return jsonify(
-        {
-            "message": "Order cancelled and stock restored.",
-            "order": order.to_dict(),
-        }
-    ), 200
+    return jsonify(result), 200
+
+
+@orders_bp.route("/api/cancellations", methods=["GET"])
+@login_required
+def api_customer_cancellations():
+    user = get_current_user()
+    if user.role == "delivery_partner":
+        return jsonify({"error": "Not authorized."}), 403
+    rows = (
+        CancellationRequest.query.filter_by(user_id=user.id)
+        .order_by(CancellationRequest.created_at.desc())
+        .all()
+    )
+    return jsonify({"cancellations": [c.to_dict() for c in rows]}), 200
+
+
+@orders_bp.route("/api/refunds/mine", methods=["GET"])
+@login_required
+def api_customer_refunds():
+    user = get_current_user()
+    if user.role == "delivery_partner":
+        return jsonify({"error": "Delivery partners cannot access refund records."}), 403
+    rows = (
+        RefundTransaction.query.filter_by(user_id=user.id)
+        .order_by(RefundTransaction.created_at.desc())
+        .all()
+    )
+    return jsonify({"refunds": [r.to_dict() for r in rows]}), 200
 
 
 @orders_bp.route("/api/orders/<int:order_id>/invoice", methods=["GET"])
@@ -421,58 +470,56 @@ def api_download_invoice(order_id: int):
     )
 
 
+@orders_bp.route("/api/returns/upload-evidence", methods=["POST"])
+@login_required
+def api_upload_return_evidence():
+    user = get_current_user()
+    if user.role == "delivery_partner":
+        return jsonify({"error": "Not authorized."}), 403
+    file_obj = request.files.get("image")
+    if not file_obj:
+        return jsonify({"error": "Supporting image file is required."}), 400
+    ok, err, raw_bytes = validate_image_upload(file_obj)
+    if not ok:
+        return jsonify({"error": err}), 400
+    ext = (file_obj.filename.rsplit(".", 1)[-1].lower() if "." in (file_obj.filename or "") else "jpg")
+    if ext not in ("png", "jpg", "jpeg", "webp", "gif"):
+        ext = "jpg"
+    fname = f"return_ev_{user.id}_{uuid.uuid4().hex[:10]}.{ext}"
+    out_path = os.path.join(current_app.config["UPLOAD_FOLDER"], fname)
+    with open(out_path, "wb") as fp:
+        fp.write(raw_bytes)
+    return jsonify({"image_url": f"/static/uploads/{fname}"}), 201
+
+
 @orders_bp.route("/api/returns", methods=["GET", "POST"])
 @login_required
 def api_customer_returns():
     user = get_current_user()
+    if user.role == "delivery_partner":
+        return jsonify({"error": "Delivery partners cannot create or view customer return requests."}), 403
+
     if request.method == "GET":
         rows = (
             ReturnRequest.query.filter_by(user_id=user.id)
             .order_by(ReturnRequest.created_at.desc())
             .all()
         )
-        return jsonify({"returns": [r.to_dict() for r in rows]}), 200
+        default_policy = get_effective_return_policy(None)
+        return jsonify(
+            {"returns": [r.to_dict() for r in rows], "default_policy": default_policy.to_dict()}
+        ), 200
+
+    allowed, retry_after = check_rate_limit("returns_create", str(user.id), limit=20, window_seconds=300)
+    if not allowed:
+        return jsonify({"error": f"Too many return requests. Wait {retry_after}s."}), 429
 
     data = request.get_json(silent=True) or {}
     try:
-        order_id = int(data.get("order_id"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "Valid order_id is required."}), 400
+        rr = create_customer_return_request(user_id=user.id, payload=data)
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
 
-    req_type = (data.get("request_type") or "Return").strip()
-    if req_type not in ("Return", "Refund"):
-        req_type = "Return"
-    reason = (data.get("reason") or "").strip()
-    if len(reason) < 8:
-        return jsonify({"error": "Please provide a brief reason (at least 8 characters)."}), 400
-
-    order = db.session.get(Order, order_id)
-    if not order or order.user_id != user.id:
-        return jsonify({"error": "Order not found."}), 404
-    if order.status != "Delivered":
-        return jsonify({"error": "Return or refund requests are available once an order is Delivered."}), 400
-
-    existing = ReturnRequest.query.filter_by(order_id=order.id, user_id=user.id).first()
-    if existing:
-        return jsonify({"error": "A return/refund request has already been submitted for this order."}), 409
-
-    rr = ReturnRequest(
-        order_id=order.id,
-        user_id=user.id,
-        request_type=req_type,
-        reason=reason,
-        status="Requested",
-    )
-    db.session.add(rr)
-    db.session.add(
-        Notification(
-            user_id=user.id,
-            title=f"{req_type} Request Submitted",
-            message=f"We received your {req_type.lower()} request for {order.order_number}.",
-            link="/orders",
-        )
-    )
-    db.session.commit()
     return jsonify({"message": "Return request submitted.", "return_request": rr.to_dict()}), 201
 
 

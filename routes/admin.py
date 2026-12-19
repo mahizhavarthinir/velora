@@ -6,9 +6,9 @@ from decimal import Decimal
 from flask import Blueprint, current_app, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 from database import db
-from models.extras import AuditLog, Coupon, Notification, ReturnRequest, Review, SmsLog
+from models.extras import AuditLog, CancellationRequest, Coupon, Notification, RETURN_STATUSES, ReturnPolicy, ReturnRequest, Review, SmsLog
 from models.operations import StoreTaxSetting
-from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction
+from models.order import ORDER_STATUSES, Order, OrderItem, PaymentTransaction, RefundTransaction
 from models.product import Brand, Category, Product, ProductImage, ProductVariant
 from models.user import User
 from services.auth_service import admin_required, get_current_user
@@ -18,6 +18,14 @@ from services.razorpay_service import (
     get_razorpay_config,
     reconcile_razorpay_transaction,
     refund_razorpay_payment,
+)
+from services.refund_return_service import (
+    PostPurchaseError,
+    admin_inspect_return_inventory,
+    admin_review_cancellation,
+    admin_update_return_status,
+    confirm_pending_cod_refund,
+    process_refund_request,
 )
 from services.security_service import record_audit_log, validate_image_upload
 from services.sms_service import EVENT_DLT_CONFIG_MAP, get_dlt_template_id, retry_failed_sms_log
@@ -482,42 +490,278 @@ def api_admin_delete_review(review_id: int):
     return jsonify({"message": "Review deleted."}), 200
 
 
-# ----------------- Admin Return & Refund Management -----------------
+# ----------------- Admin Return, Cancellation & Refund Management -----------------
+def _parse_date_bound(raw: str | None, end_of_day: bool = False):
+    clean = (raw or "").strip()
+    if not clean:
+        return None
+    try:
+        dt = datetime.fromisoformat(clean[:10])
+        if end_of_day:
+            return dt + timedelta(days=1)
+        return dt
+    except ValueError:
+        return None
+
+
 @admin_bp.route("/api/admin/returns", methods=["GET"])
 @admin_required
 def api_admin_returns():
-    rows = ReturnRequest.query.order_by(ReturnRequest.created_at.desc()).all()
-    return jsonify({"returns": [r.to_dict() for r in rows]}), 200
+    status = (request.args.get("status") or "").strip()
+    order_id_raw = (request.args.get("order_id") or "").strip()
+    search = (request.args.get("search") or "").strip().lower()
+    d_from = _parse_date_bound(request.args.get("date_from"), False)
+    d_to = _parse_date_bound(request.args.get("date_to"), True)
+
+    q = ReturnRequest.query
+    if status and status != "All":
+        q = q.filter(ReturnRequest.status == status)
+    if order_id_raw and order_id_raw.isdigit():
+        q = q.filter(ReturnRequest.order_id == int(order_id_raw))
+    if d_from:
+        q = q.filter(ReturnRequest.created_at >= d_from)
+    if d_to:
+        q = q.filter(ReturnRequest.created_at < d_to)
+
+    rows = q.order_by(ReturnRequest.created_at.desc()).all()
+    out = []
+    for r in rows:
+        item = r.to_dict()
+        if search:
+            hay = " ".join(
+                [
+                    item.get("order_number", ""),
+                    item.get("customer_name", ""),
+                    item.get("customer_email", ""),
+                    item.get("reason", ""),
+                ]
+            ).lower()
+            if search not in hay:
+                continue
+        item["order_total"] = float(r.order.total_amount) if r.order else 0.0
+        item["order_refunded"] = float(r.order.total_refunded_amount or 0) if r.order else 0.0
+        item["payment_gateway"] = r.order.payment_gateway if r.order else ""
+        item["payment_method"] = r.order.payment_method if r.order else ""
+        out.append(item)
+    return jsonify({"returns": out, "allowed_statuses": list(RETURN_STATUSES)}), 200
 
 
 @admin_bp.route("/api/admin/returns/<int:return_id>", methods=["PUT"])
 @admin_required
 def api_admin_update_return(return_id: int):
-    rr = db.session.get(ReturnRequest, return_id)
-    if not rr:
-        return jsonify({"error": "Return request not found."}), 404
     data = request.get_json(silent=True) or {}
     new_status = (data.get("status") or "").strip()
-    if new_status not in ("Requested", "Approved", "Refunded", "Rejected"):
-        return jsonify({"error": "Invalid return status."}), 400
-    rr.status = new_status
-    rr.admin_notes = (data.get("admin_notes") or rr.admin_notes or "").strip()[:255]
-    db.session.add(
-        Notification(
-            user_id=rr.user_id,
-            title=f"{rr.request_type} Update ({rr.order.order_number if rr.order else ''})",
-            message=f"Your {rr.request_type.lower()} request status is now {new_status}.",
-            link="/orders",
+    try:
+        rr = admin_update_return_status(
+            return_id=return_id,
+            new_status=new_status,
+            admin_notes=data.get("admin_notes") or "",
+            pickup_status=data.get("pickup_status") or "",
         )
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="return_status_updated",
+        target_type="return_request",
+        target_id=rr.id,
+        details=f"status={rr.status} order_id={rr.order_id}",
+        actor_user=get_current_user(),
     )
-    db.session.commit()
-    if rr.order:
-        notify_order_sms_event(
-            rr.order,
-            "refund_update",
-            extra_note=f"{rr.request_type} request status updated to {new_status}.",
-        )
     return jsonify({"message": "Return request updated.", "return_request": rr.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/returns/<int:return_id>/inspect", methods=["POST"])
+@admin_required
+def api_admin_inspect_return(return_id: int):
+    data = request.get_json(silent=True) or {}
+    admin = get_current_user()
+    try:
+        rr = admin_inspect_return_inventory(
+            return_id=return_id,
+            disposition=data.get("disposition") or "",
+            inspection_notes=data.get("inspection_notes") or "",
+            admin_user=admin,
+        )
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="return_inspected",
+        target_type="return_request",
+        target_id=rr.id,
+        details=f"disposition={rr.inventory_disposition} status={rr.status}",
+        actor_user=admin,
+    )
+    return jsonify({"message": "Return inspected and inventory disposition recorded.", "return_request": rr.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/cancellations", methods=["GET"])
+@admin_required
+def api_admin_cancellations():
+    status = (request.args.get("status") or "").strip()
+    q = CancellationRequest.query
+    if status and status != "All":
+        q = q.filter(CancellationRequest.status == status)
+    rows = q.order_by(CancellationRequest.created_at.desc()).all()
+    return jsonify({"cancellations": [c.to_dict() for c in rows]}), 200
+
+
+@admin_bp.route("/api/admin/cancellations/<int:cancel_id>", methods=["PUT"])
+@admin_required
+def api_admin_review_cancellation(cancel_id: int):
+    data = request.get_json(silent=True) or {}
+    admin = get_current_user()
+    try:
+        cr = admin_review_cancellation(
+            cancellation_id=cancel_id,
+            decision=data.get("decision") or "",
+            admin_user=admin,
+            admin_notes=data.get("admin_notes") or "",
+        )
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="cancellation_reviewed",
+        target_type="cancellation_request",
+        target_id=cr.id,
+        details=f"decision={cr.status} order_id={cr.order_id} stock_released={cr.stock_released}",
+        actor_user=admin,
+    )
+    return jsonify({"message": f"Cancellation request {cr.status.lower()}.", "cancellation_request": cr.to_dict()}), 200
+
+
+@admin_bp.route("/api/admin/refunds", methods=["GET", "POST"])
+@admin_required
+def api_admin_refunds():
+    if request.method == "GET":
+        status = (request.args.get("status") or request.args.get("refund_status") or "").strip().lower()
+        order_id_raw = (request.args.get("order_id") or "").strip()
+        search = (request.args.get("search") or "").strip().lower()
+        d_from = _parse_date_bound(request.args.get("date_from"), False)
+        d_to = _parse_date_bound(request.args.get("date_to"), True)
+
+        q = RefundTransaction.query
+        if status and status != "all":
+            q = q.filter(RefundTransaction.status == status)
+        if order_id_raw and order_id_raw.isdigit():
+            q = q.filter(RefundTransaction.order_id == int(order_id_raw))
+        if d_from:
+            q = q.filter(RefundTransaction.created_at >= d_from)
+        if d_to:
+            q = q.filter(RefundTransaction.created_at < d_to)
+        rows = q.order_by(RefundTransaction.created_at.desc()).limit(250).all()
+        out = []
+        for rf in rows:
+            d = rf.to_dict()
+            if search:
+                hay = " ".join(
+                    [
+                        d.get("order_number", ""),
+                        d.get("customer_name", ""),
+                        d.get("customer_email", ""),
+                        d.get("provider_refund_id", ""),
+                        d.get("manual_reference", ""),
+                    ]
+                ).lower()
+                if search not in hay:
+                    continue
+            out.append(d)
+        return jsonify({"refunds": out}), 200
+
+    data = request.get_json(silent=True) or {}
+    try:
+        order_id = int(data.get("order_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Valid order_id is required."}), 400
+
+    admin = get_current_user()
+    try:
+        result = process_refund_request(
+            order_id=order_id,
+            amount_rupees=data.get("amount"),
+            reason=data.get("reason") or "",
+            admin_notes=data.get("admin_notes") or "",
+            return_request_id=int(data["return_request_id"]) if data.get("return_request_id") not in (None, "") else None,
+            payment_transaction_id=int(data["payment_transaction_id"]) if data.get("payment_transaction_id") not in (None, "") else None,
+            manual_reference=data.get("manual_reference") or "",
+            mark_manual_pending=bool(data.get("mark_manual_pending", False)),
+            idempotency_key=data.get("idempotency_key"),
+            admin_user=admin,
+        )
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="refund_initiated",
+        target_type="refund_transaction",
+        target_id=result["refund"]["id"],
+        details=f"order_id={order_id} mode={result['refund']['refund_mode']} amt={result['refund']['amount']} status={result['refund']['status']}",
+        actor_user=admin,
+    )
+    return jsonify({"message": f"Refund status: {result['refund']['status']}.", **result}), 201 if not result.get("duplicate") else 200
+
+
+@admin_bp.route("/api/admin/refunds/<int:refund_id>/confirm-cod", methods=["POST"])
+@admin_required
+def api_admin_confirm_cod_refund(refund_id: int):
+    data = request.get_json(silent=True) or {}
+    admin = get_current_user()
+    try:
+        result = confirm_pending_cod_refund(
+            refund_id=refund_id,
+            manual_reference=data.get("manual_reference") or "",
+            admin_notes=data.get("admin_notes") or "",
+            admin_user=admin,
+        )
+    except PostPurchaseError as err:
+        return jsonify({"error": err.message}), err.status_code
+
+    record_audit_log(
+        action="manual_cod_refund_confirmed",
+        target_type="refund_transaction",
+        target_id=refund_id,
+        details=f"ref={result['refund']['manual_reference']} amt={result['refund']['amount']}",
+        actor_user=admin,
+    )
+    return jsonify({"message": "Manual COD refund settled cleanly.", **result}), 200
+
+
+@admin_bp.route("/api/admin/return-policies", methods=["GET", "PUT"])
+@admin_required
+def api_admin_return_policies():
+    if request.method == "GET":
+        rows = ReturnPolicy.query.order_by(ReturnPolicy.category_name.asc()).all()
+        return jsonify({"policies": [p.to_dict() for p in rows]}), 200
+
+    data = request.get_json(silent=True) or {}
+    cat_name = (data.get("category_name") or data.get("category") or "*").strip()[:80]
+    row = ReturnPolicy.query.filter(
+        db.func.lower(ReturnPolicy.category_name) == cat_name.lower()
+    ).first()
+    if not row:
+        row = ReturnPolicy(category_name=cat_name)
+        db.session.add(row)
+    if "is_returnable" in data:
+        row.is_returnable = bool(data["is_returnable"])
+    if "return_window_days" in data and data["return_window_days"] not in (None, ""):
+        row.return_window_days = max(0, min(90, int(data["return_window_days"])))
+    if "requires_proof_image" in data:
+        row.requires_proof_image = bool(data["requires_proof_image"])
+    elif "requires_evidence_for_damage" in data:
+        row.requires_proof_image = bool(data["requires_evidence_for_damage"])
+    if "notes" in data:
+        row.notes = (data.get("notes") or "").strip()[:255] or None
+    db.session.commit()
+    record_audit_log(
+        action="return_policy_updated",
+        target_type="return_policy",
+        target_id=row.id,
+        details=f"cat={row.category_name} returnable={row.is_returnable} days={row.return_window_days}",
+        actor_user=get_current_user(),
+    )
+    return jsonify({"message": "Return policy saved.", "policy": row.to_dict()}), 200
 
 
 @admin_bp.route("/api/admin/sms-logs", methods=["GET"])

@@ -43,6 +43,7 @@ def _apply_incremental_migrations() -> None:
             ("gst_rate", "DECIMAL(5, 2) NULL" if dialect == "mysql" else "NUMERIC(5, 2) NULL"),
             ("tax_inclusive", bool_default_true),
             ("reserved_stock", "INT NOT NULL DEFAULT 0"),
+            ("damaged_quarantine_stock", "INT NOT NULL DEFAULT 0"),
             ("verification_status", "VARCHAR(30) NOT NULL DEFAULT 'unverified'"),
             ("supplier_id", "INT NULL"),
             ("specifications", "TEXT NULL"),
@@ -115,6 +116,7 @@ def _apply_incremental_migrations() -> None:
             ("inventory_finalized", bool_default_false),
             ("inventory_reservation_status", "VARCHAR(30) NOT NULL DEFAULT 'none'"),
             ("reservation_expires_at", "DATETIME NULL"),
+            ("total_refunded_amount", numeric_zero),
             ("idempotency_key", "VARCHAR(120) NULL"),
         ],
         "fulfillment_centers": [
@@ -148,6 +150,23 @@ def _apply_incremental_migrations() -> None:
             ("sgst_amount", numeric_zero),
             ("igst_amount", numeric_zero),
             ("tax_amount", numeric_zero),
+            ("cancelled_quantity", "INT NOT NULL DEFAULT 0"),
+            ("returned_quantity", "INT NOT NULL DEFAULT 0"),
+            ("item_status", "VARCHAR(30) NOT NULL DEFAULT 'Active'"),
+            ("cancellation_reason", "VARCHAR(255) NULL"),
+        ],
+        "return_requests": [
+            ("order_item_id", "INT NULL"),
+            ("return_quantity", "INT NULL"),
+            ("reason_code", "VARCHAR(40) NOT NULL DEFAULT 'other'"),
+            ("evidence_image_url", "VARCHAR(500) NULL"),
+            ("pickup_status", "VARCHAR(60) NOT NULL DEFAULT 'Pending Manual Arrangement'"),
+            ("inspection_status", "VARCHAR(40) NULL"),
+            ("inspection_notes", "VARCHAR(300) NULL"),
+            ("inventory_disposition", "VARCHAR(40) NOT NULL DEFAULT 'Pending Inspection'"),
+            ("requested_refund_amount", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
+            ("approved_refund_amount", "DECIMAL(10, 2) NULL" if dialect == "mysql" else "NUMERIC(10, 2) NULL"),
+            ("updated_at", "DATETIME NULL"),
         ],
         "sms_logs": [
             ("dlt_pe_id", "VARCHAR(60) NULL"),
@@ -254,15 +273,18 @@ def init_db_and_seed() -> None:
         ProductImage,
         ProductVariant,
     )
-    from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent  # noqa: F401
+    from models.order import Order, OrderItem, PaymentTransaction, PaymentWebhookEvent, RefundTransaction  # noqa: F401
     from models.cart import CartItem  # noqa: F401
     from models.extras import (
         Address,
         AuditLog,  # noqa: F401
+        CancellationRequest,  # noqa: F401
         Coupon,
         GiftCard,
         Notification,
         OtpVerification,  # noqa: F401
+        ReturnPolicy,  # noqa: F401
+        ReturnRequest,
         Review,
         SmsLog,  # noqa: F401
     )

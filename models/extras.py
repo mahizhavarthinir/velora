@@ -211,6 +211,111 @@ class Address(db.Model):
         }
 
 
+RETURN_STATUSES = (
+    "Requested",
+    "Approved",
+    "Pickup Scheduled",
+    "Picked Up",
+    "Received",
+    "Inspected",
+    "Refund Approved",
+    "Refunded",
+    "Rejected",
+    "Cancelled",
+    "Failed",
+)
+
+
+class ReturnPolicy(db.Model):
+    __tablename__ = "return_policies"
+
+    id = db.Column(db.Integer, primary_key=True)
+    category_name = db.Column(db.String(80), unique=True, nullable=False, index=True)
+    is_returnable = db.Column(db.Boolean, nullable=False, default=True)
+    return_window_days = db.Column(db.Integer, nullable=False, default=7)
+    requires_proof_image = db.Column(db.Boolean, nullable=False, default=False)
+    notes = db.Column(db.String(255), nullable=True)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "category_name": self.category_name,
+            "is_returnable": bool(self.is_returnable),
+            "return_window_days": int(self.return_window_days or 0),
+            "requires_proof_image": bool(self.requires_proof_image),
+            "notes": self.notes or "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class CancellationRequest(db.Model):
+    __tablename__ = "cancellation_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    order_item_id = db.Column(
+        db.Integer,
+        db.ForeignKey("order_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    scope = db.Column(db.String(20), nullable=False, default="full_order")
+    cancelled_quantity = db.Column(db.Integer, nullable=False, default=1)
+    reason_code = db.Column(db.String(40), nullable=False, default="changed_mind")
+    reason_text = db.Column(db.String(300), nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="Completed", index=True)
+    reviewed_by_user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    admin_notes = db.Column(db.String(255), nullable=True)
+    stock_released = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    order = db.relationship("Order")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "order_id": self.order_id,
+            "order_number": self.order.order_number if self.order else "",
+            "order_item_id": self.order_item_id,
+            "user_id": self.user_id,
+            "scope": self.scope,
+            "cancelled_quantity": int(self.cancelled_quantity or 1),
+            "reason_code": self.reason_code,
+            "reason_text": self.reason_text,
+            "status": self.status,
+            "admin_notes": self.admin_notes or "",
+            "stock_released": bool(self.stock_released),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class ReturnRequest(db.Model):
     __tablename__ = "return_requests"
 
@@ -221,6 +326,12 @@ class ReturnRequest(db.Model):
         nullable=False,
         index=True,
     )
+    order_item_id = db.Column(
+        db.Integer,
+        db.ForeignKey("order_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     user_id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="CASCADE"),
@@ -228,26 +339,64 @@ class ReturnRequest(db.Model):
         index=True,
     )
     request_type = db.Column(db.String(20), nullable=False, default="Return")
+    return_quantity = db.Column(db.Integer, nullable=True)
+    reason_code = db.Column(db.String(40), nullable=False, default="other")
     reason = db.Column(db.Text, nullable=False)
+    evidence_image_url = db.Column(db.String(500), nullable=True)
+    pickup_status = db.Column(
+        db.String(60), nullable=False, default="Pending Manual Arrangement"
+    )
+    inspection_status = db.Column(db.String(40), nullable=True)
+    inspection_notes = db.Column(db.String(300), nullable=True)
+    inventory_disposition = db.Column(
+        db.String(40), nullable=False, default="Pending Inspection"
+    )
+    requested_refund_amount = db.Column(db.Numeric(10, 2), nullable=True)
+    approved_refund_amount = db.Column(db.Numeric(10, 2), nullable=True)
     status = db.Column(db.String(30), nullable=False, default="Requested")
     admin_notes = db.Column(db.String(255), nullable=True)
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
 
     order = db.relationship("Order", back_populates="return_requests")
+    order_item = db.relationship("OrderItem")
 
     def to_dict(self) -> dict:
         return {
             "id": self.id,
             "order_id": self.order_id,
             "order_number": self.order.order_number if self.order else "",
+            "order_item_id": self.order_item_id,
+            "product_name": self.order_item.product_name if self.order_item else "",
             "user_id": self.user_id,
+            "customer_name": self.order.customer_name if self.order else "",
+            "customer_email": self.order.customer_email if self.order else "",
             "request_type": self.request_type,
+            "return_quantity": self.return_quantity,
+            "reason_code": self.reason_code or "other",
             "reason": self.reason,
+            "evidence_image_url": self.evidence_image_url or "",
+            "pickup_status": self.pickup_status or "Pending Manual Arrangement",
+            "inspection_status": self.inspection_status or "Pending",
+            "inspection_notes": self.inspection_notes or "",
+            "inventory_disposition": self.inventory_disposition or "Pending Inspection",
+            "requested_refund_amount": float(self.requested_refund_amount)
+            if self.requested_refund_amount is not None
+            else None,
+            "approved_refund_amount": float(self.approved_refund_amount)
+            if self.approved_refund_amount is not None
+            else None,
             "status": self.status,
             "admin_notes": self.admin_notes or "",
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
 

@@ -750,34 +750,117 @@
   async function initAdminReturns() {
     const tbody = document.getElementById("adminReturnsBody");
     if (!tbody) return;
-    const statuses = ["Requested", "Approved", "Refunded", "Rejected"];
+    const cancBody = document.getElementById("adminCancellationsBody");
+    const rfBody = document.getElementById("adminRefundsBody");
+    const statuses = [
+      "Requested",
+      "Approved",
+      "Pickup Scheduled",
+      "Picked Up",
+      "Received",
+      "Inspected",
+      "Refund Approved",
+      "Refunded",
+      "Rejected",
+      "Cancelled",
+      "Failed",
+    ];
 
     async function loadReturns() {
-      const res = await fetch("/api/admin/returns");
-      const data = await res.json();
+      const q = new URLSearchParams();
+      const sVal = document.getElementById("retFilterStatus")?.value || "";
+      const srch = document.getElementById("retFilterSearch")?.value.trim() || "";
+      const dFrom = document.getElementById("retFilterFrom")?.value || "";
+      const dTo = document.getElementById("retFilterTo")?.value || "";
+      if (sVal && sVal !== "All") q.set("status", sVal);
+      if (srch) q.set("search", srch);
+      if (dFrom) q.set("date_from", dFrom);
+      if (dTo) q.set("date_to", dTo);
+
+      const [rRes, cRes, rfRes] = await Promise.all([
+        fetch(`/api/admin/returns?${q.toString()}`),
+        fetch("/api/admin/cancellations"),
+        fetch(`/api/admin/refunds?status=${encodeURIComponent(document.getElementById("adminRefundStatusFilter")?.value || "all")}`),
+      ]);
+      const data = await rRes.json();
       const rows = data.returns || [];
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">No return or refund requests yet.</td></tr>`;
-        return;
+        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">No matching return or refund requests.</td></tr>`;
+      } else {
+        tbody.innerHTML = rows
+          .map(
+            (r) => `
+          <tr>
+            <td>
+              <strong>${window.VeloraUI.escapeHtml(r.order_number)}</strong>
+              ${r.product_name ? `<div style="font-size:0.78rem; color:var(--muted);">${window.VeloraUI.escapeHtml(r.product_name)} (Qty: ${r.return_quantity || "All"})</div>` : ""}
+              <div style="font-size:0.75rem; color:var(--muted);">${window.VeloraUI.escapeHtml(r.customer_name || "")}</div>
+            </td>
+            <td>
+              <span class="pill pill--new">${window.VeloraUI.escapeHtml(r.reason_code || "other")}</span>
+              <div>${window.VeloraUI.escapeHtml(r.reason)}</div>
+              ${r.evidence_image_url ? `<a href="${window.VeloraUI.escapeHtml(r.evidence_image_url)}" target="_blank" style="font-size:0.76rem; color:var(--coral);">View Proof Image</a>` : ""}
+            </td>
+            <td>
+              <span class="status-badge status-badge--${r.status}">${r.status}</span>
+              <div style="font-size:0.74rem; color:var(--muted); margin-top:4px;">Pickup: ${window.VeloraUI.escapeHtml(r.pickup_status || "Pending Manual Arrangement")}</div>
+            </td>
+            <td>
+              <div style="font-size:0.8rem;"><strong>${window.VeloraUI.escapeHtml(r.inventory_disposition || "Pending Inspection")}</strong></div>
+              ${r.inventory_disposition === "Pending Inspection" ? `
+                <div style="display:flex; gap:4px; margin-top:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn--outline btn--sm js-inspect-ret" data-id="${r.id}" data-disp="restockable">Restock OK</button>
+                  <button type="button" class="btn btn--danger btn--sm js-inspect-ret" data-id="${r.id}" data-disp="damaged_non_restockable">Damaged</button>
+                </div>` : ""}
+            </td>
+            <td>
+              <select class="select js-return-status" data-id="${r.id}" style="padding:6px 10px;">
+                ${statuses.map((st) => `<option value="${st}" ${st === r.status ? "selected" : ""}>${st}</option>`).join("")}
+              </select>
+            </td>
+            <td>
+              <button type="button" class="btn btn--primary btn--sm js-issue-ret-refund" data-order-id="${r.order_id}" data-ret-id="${r.id}" data-max="${Math.max(0, (r.order_total || 0) - (r.order_refunded || 0)).toFixed(2)}">Refund</button>
+            </td>
+          </tr>`
+          )
+          .join("");
       }
-      tbody.innerHTML = rows
-        .map(
-          (r) => `
-        <tr>
-          <td><strong>${window.VeloraUI.escapeHtml(r.order_number)}</strong></td>
-          <td>${window.VeloraUI.escapeHtml(r.request_type)}</td>
-          <td>${window.VeloraUI.escapeHtml(r.reason)}</td>
-          <td>${new Date(r.created_at).toLocaleDateString()}</td>
-          <td><span class="status-badge status-badge--${r.status}">${r.status}</span></td>
-          <td>
-            <select class="select js-return-status" data-id="${r.id}" style="padding:6px 10px;">
-              ${statuses.map((st) => `<option value="${st}" ${st === r.status ? "selected" : ""}>${st}</option>`).join("")}
-            </select>
-          </td>
-        </tr>
-      `
-        )
-        .join("");
+
+      if (cancBody && cRes.ok) {
+        const cRows = (await cRes.json()).cancellations || [];
+        cancBody.innerHTML = cRows.length
+          ? cRows.map((c) => `
+            <tr>
+              <td><strong>${window.VeloraUI.escapeHtml(c.order_number)}</strong><div style="font-size:0.75rem; color:var(--muted);">${window.VeloraUI.escapeHtml(c.scope)} &times;${c.cancelled_quantity}</div></td>
+              <td>${window.VeloraUI.escapeHtml(c.reason_text)}</td>
+              <td>${window.VeloraUI.escapeHtml(c.status)}${c.stock_released ? " (Stock Released)" : ""}</td>
+              <td>
+                ${c.status === "Requested" ? `
+                  <button type="button" class="btn btn--primary btn--sm js-rev-cancel" data-id="${c.id}" data-dec="Approved">Approve</button>
+                  <button type="button" class="btn btn--danger btn--sm js-rev-cancel" data-id="${c.id}" data-dec="Rejected">Reject</button>
+                ` : "—"}
+              </td>
+            </tr>`).join("")
+          : `<tr><td colspan="4" style="color:var(--muted);">No cancellation requests recorded.</td></tr>`;
+      }
+
+      if (rfBody && rfRes.ok) {
+        const rfRows = (await rfRes.json()).refunds || [];
+        rfBody.innerHTML = rfRows.length
+          ? rfRows.map((rf) => `
+            <tr>
+              <td><strong>${window.VeloraUI.escapeHtml(rf.order_number)}</strong><div style="font-size:0.75rem; color:var(--muted);">${window.VeloraUI.escapeHtml(rf.refund_mode)} (${window.VeloraUI.escapeHtml(rf.refund_type)})</div></td>
+              <td>&#8377;${Number(rf.amount || 0).toFixed(2)}</td>
+              <td style="font-size:0.76rem; font-family:monospace;">${window.VeloraUI.escapeHtml(rf.provider_refund_id || rf.manual_reference || "—")}</td>
+              <td><span class="pill">${window.VeloraUI.escapeHtml(rf.status)}</span></td>
+              <td>
+                ${rf.refund_mode === "manual_cod" && rf.status === "pending"
+                  ? `<button type="button" class="btn btn--primary btn--sm js-confirm-cod-rf" data-id="${rf.id}">Confirm Payout</button>`
+                  : "—"}
+              </td>
+            </tr>`).join("")
+          : `<tr><td colspan="5" style="color:var(--muted);">No refund transactions yet.</td></tr>`;
+      }
     }
 
     tbody.addEventListener("change", async (e) => {
@@ -788,10 +871,91 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: sel.value }),
       });
-      if (res.ok) {
-        window.VeloraUI.toast(`Return status updated to ${sel.value}.`, "success");
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? `Return status updated to ${sel.value}.` : (d.error || "Update failed."), res.ok ? "success" : "error");
+      loadReturns();
+    });
+
+    tbody.addEventListener("click", async (e) => {
+      const inspBtn = e.target.closest(".js-inspect-ret");
+      if (inspBtn) {
+        const res = await fetch(`/api/admin/returns/${inspBtn.dataset.id}/inspect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ disposition: inspBtn.dataset.disp }),
+        });
+        const d = await res.json();
+        window.VeloraUI.toast(res.ok ? d.message : (d.error || "Inspection failed."), res.ok ? "success" : "error");
+        if (res.ok) loadReturns();
+        return;
+      }
+
+      const rfBtn = e.target.closest(".js-issue-ret-refund");
+      if (rfBtn) {
+        const amtStr = prompt(`Enter refund amount in INR (Max ${rfBtn.dataset.max}):`, rfBtn.dataset.max);
+        if (!amtStr) return;
+        const manualRef = prompt("If COD order, enter manual payout reference (leave blank for Razorpay/Demo):") || "";
+        const res = await fetch("/api/admin/refunds", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_id: Number(rfBtn.dataset.orderId),
+            return_request_id: Number(rfBtn.dataset.retId),
+            amount: Number(amtStr),
+            manual_reference: manualRef,
+            reason: "Return refund processed by Admin",
+          }),
+        });
+        const d = await res.json();
+        window.VeloraUI.toast(res.ok ? d.message : (d.error || "Refund failed."), res.ok ? "success" : "error");
         loadReturns();
       }
+    });
+
+    cancBody?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".js-rev-cancel");
+      if (!btn) return;
+      const res = await fetch(`/api/admin/cancellations/${btn.dataset.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: btn.dataset.dec }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Review failed."), res.ok ? "success" : "error");
+      if (res.ok) loadReturns();
+    });
+
+    rfBody?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".js-confirm-cod-rf");
+      if (!btn) return;
+      const ref = prompt("Enter bank / UPI manual COD refund reference:");
+      if (!ref) return;
+      const res = await fetch(`/api/admin/refunds/${btn.dataset.id}/confirm-cod`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ manual_reference: ref }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Confirmation failed."), res.ok ? "success" : "error");
+      if (res.ok) loadReturns();
+    });
+
+    document.getElementById("retApplyFiltersBtn")?.addEventListener("click", loadReturns);
+    document.getElementById("adminRefundStatusFilter")?.addEventListener("change", loadReturns);
+    document.getElementById("returnPolicyForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await fetch("/api/admin/return-policies", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category_name: document.getElementById("rpCategory").value.trim() || "*",
+          return_window_days: Number(document.getElementById("rpWindowDays").value || 7),
+          is_returnable: document.getElementById("rpReturnable").checked,
+          requires_proof_image: document.getElementById("rpProofRequired").checked,
+        }),
+      });
+      const d = await res.json();
+      window.VeloraUI.toast(res.ok ? d.message : (d.error || "Save failed."), res.ok ? "success" : "error");
     });
 
     loadReturns();

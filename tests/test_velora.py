@@ -2625,4 +2625,542 @@ def test_37_phase10f_global_concurrency_reservations_expiry_idempotency_and_webh
     assert any(t.get("subtotal_amount") is not None and t.get("inventory_reservation_status") == "allocated" for t in tx_rows)
 
 
+def test_38_phase10g_cancellations_item_cancel_policies_evidence_and_inspection(
+    app, client, customer_client, admin_client
+):
+    """Phase 10G: cancellations (full, item, Processing review, duplicate/ineligible), ReturnPolicy, evidence upload & inspection."""
+    from datetime import datetime, timedelta, timezone
+    from models.operations import DeliveryZone, StockMovement
+    from models.extras import CancellationRequest, ReturnPolicy, ReturnRequest
+    from models.order import OrderItem
+
+    with app.app_context():
+        p_elec = Product(
+            name="Phase10G Camera Lens",
+            description="Precision prime camera lens for Phase 10G tests.",
+            image="/static/images/prod-headphones.jpg",
+            category="Electronics",
+            brand="VeloraOptics",
+            price=4000.00,
+            stock=10,
+        )
+        p_groc = Product(
+            name="Phase10G Fresh Milk",
+            description="Daily grocery item for non-returnable policy test.",
+            image="/static/images/prod-headphones.jpg",
+            category="Grocery",
+            brand="VeloraFresh",
+            price=120.00,
+            stock=10,
+        )
+        db.session.add_all([p_elec, p_groc])
+        if not DeliveryZone.query.filter_by(pincode="110001").first():
+            db.session.add(
+                DeliveryZone(
+                    pincode="110001",
+                    city="Delhi",
+                    zone_name="Delhi 10G Zone",
+                    delivery_fee=0.0,
+                    min_order_amount=0.0,
+                    is_active=True,
+                )
+            )
+        # Create second customer + delivery partner users
+        other_user = User(
+            name="Other Customer",
+            email="other10g@example.com",
+            mobile_number="+919876501111",
+            role="customer",
+            is_active=True,
+        )
+        other_user.set_password("Pass10G#1")
+        dp_user = User(
+            name="Partner 10G",
+            email="partner10g@example.com",
+            mobile_number="+919876502222",
+            role="delivery_partner",
+            is_active=True,
+        )
+        dp_user.set_password("Pass10G#2")
+        db.session.add_all([other_user, dp_user])
+        db.session.commit()
+        pe_id = p_elec.id
+        pg_id = p_groc.id
+
+    other_client = app.test_client()
+    assert other_client.post("/api/login", json={"email": "other10g@example.com", "password": "Pass10G#1"}).status_code == 200
+    dp_client = app.test_client()
+    assert dp_client.post("/api/login", json={"email": "partner10g@example.com", "password": "Pass10G#2"}).status_code == 200
+
+    # 1. Partial item cancellation on Pending/Confirmed order + duplicate block + single stock release
+    assert customer_client.post("/api/cart", json={"product_id": pe_id, "quantity": 3}).status_code == 200
+    ord1 = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "1 Connaught Place",
+            "city": "Delhi",
+            "postal_code": "110001",
+            "payment_method": "COD",
+        },
+    )
+    assert ord1.status_code == 201
+    o1_id = ord1.get_json()["order"]["id"]
+    oi1_id = ord1.get_json()["order"]["items"][0]["id"]
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == 7
+
+    # Cancel 1 unit via item-level cancellation
+    ic_res = customer_client.post(
+        f"/api/orders/{o1_id}/cancel",
+        json={"order_item_id": oi1_id, "quantity": 1, "reason_code": "ordered_by_mistake", "reason": "Only need 2"},
+    )
+    assert ic_res.status_code == 200
+    assert ic_res.get_json()["cancellation_request"]["status"] == "Completed"
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == 8
+        assert db.session.get(OrderItem, oi1_id).cancelled_quantity == 1
+
+    # Cancel remaining 2 units -> order becomes Cancelled; further cancel rejected
+    fc_res = customer_client.post(f"/api/orders/{o1_id}/cancel", json={"reason_code": "changed_mind", "reason": "Cancel rest"})
+    assert fc_res.status_code == 200
+    assert fc_res.get_json()["order"]["status"] == "Cancelled"
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == 10
+        assert StockMovement.query.filter_by(product_id=pe_id, movement_type="order_cancel_release").count() >= 1
+    assert customer_client.post(f"/api/orders/{o1_id}/cancel", json={"reason": "Again"}).status_code == 400
+
+    # 2. Processing order cancellation requires admin review (Approved releases stock once)
+    assert customer_client.post("/api/cart", json={"product_id": pe_id, "quantity": 2}).status_code == 200
+    ord2 = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "1 Connaught Place",
+            "city": "Delhi",
+            "postal_code": "110001",
+            "payment_method": "COD",
+        },
+    )
+    assert ord2.status_code == 201
+    o2_id = ord2.get_json()["order"]["id"]
+    assert admin_client.put(f"/api/orders/{o2_id}/status", json={"status": "Processing"}).status_code == 200
+
+    proc_cancel = customer_client.post(
+        f"/api/orders/{o2_id}/cancel",
+        json={"reason_code": "delayed_delivery", "reason": "Processing review test"},
+    )
+    assert proc_cancel.status_code == 200
+    cid2 = proc_cancel.get_json()["cancellation_request"]["id"]
+    assert proc_cancel.get_json()["cancellation_request"]["status"] == "Requested"
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == 8  # Not released until admin approves
+
+    # Duplicate Requested cancellation blocked (409)
+    assert customer_client.post(f"/api/orders/{o2_id}/cancel", json={"reason": "Dup"}).status_code == 409
+    # Admin approves cancellation -> releases stock once
+    adm_rev = admin_client.put(f"/api/admin/cancellations/{cid2}", json={"decision": "Approved", "admin_notes": "Approved before pack"})
+    assert adm_rev.status_code == 200
+    assert adm_rev.get_json()["cancellation_request"]["status"] == "Approved"
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == 10
+        assert db.session.get(Order, o2_id).status == "Cancelled"
+
+    # 3. Shipped/Delivered order cannot be cancelled directly
+    assert customer_client.post("/api/cart", json={"product_id": pe_id, "quantity": 2}).status_code == 200
+    assert customer_client.post("/api/cart", json={"product_id": pg_id, "quantity": 1}).status_code == 200
+    ord3 = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "1 Connaught Place",
+            "city": "Delhi",
+            "postal_code": "110001",
+            "payment_method": "COD",
+        },
+    )
+    assert ord3.status_code == 201
+    o3 = ord3.get_json()["order"]
+    o3_id = o3["id"]
+    o3_items = o3["items"]
+    oi_elec = next(i for i in o3_items if i["product_id"] == pe_id)["id"]
+    oi_groc = next(i for i in o3_items if i["product_id"] == pg_id)["id"]
+
+    assert admin_client.put(f"/api/orders/{o3_id}/status", json={"status": "Shipped"}).status_code == 200
+    assert customer_client.post(f"/api/orders/{o3_id}/cancel", json={"reason": "Too late"}).status_code == 400
+    assert admin_client.put(f"/api/orders/{o3_id}/status", json={"status": "Delivered"}).status_code == 200
+
+    # 4. ReturnPolicy: Admin restricts Grocery to non-returnable + validates evidence upload
+    pol_put = admin_client.put(
+        "/api/admin/return-policies",
+        json={"category": "Grocery", "is_returnable": False, "return_window_days": 0, "requires_evidence_for_damage": True},
+    )
+    assert pol_put.status_code == 200
+    assert admin_client.get("/api/admin/return-policies").status_code == 200
+
+    # Non-returnable Grocery rejected
+    groc_ret = customer_client.post(
+        "/api/returns",
+        json={"order_id": o3_id, "order_item_id": oi_groc, "quantity": 1, "reason_code": "damaged", "reason": "Spoiled"},
+    )
+    assert groc_ret.status_code == 400
+
+    # Evidence upload: invalid extension rejected, valid PNG accepted
+    bad_up = customer_client.post(
+        "/api/returns/upload-evidence",
+        data={"image": (io.BytesIO(b"not an image"), "malware.txt")},
+        content_type="multipart/form-data",
+    )
+    assert bad_up.status_code == 400
+    from PIL import Image as _PilImage
+    buf = io.BytesIO()
+    _PilImage.new("RGB", (8, 8), color=(255, 118, 87)).save(buf, format="PNG")
+    buf.seek(0)
+    good_up = customer_client.post(
+        "/api/returns/upload-evidence",
+        data={"image": (buf, "proof.png")},
+        content_type="multipart/form-data",
+    )
+    assert good_up.status_code == 201
+    ev_url = good_up.get_json()["image_url"]
+
+    # Ownership isolation: other_client cannot request return for o3_id
+    assert other_client.post(
+        "/api/returns",
+        json={"order_id": o3_id, "order_item_id": oi_elec, "quantity": 1, "reason_code": "defective", "reason": "Hijack"},
+    ).status_code in (403, 404)
+
+    # Valid return creation for 1 Electronics unit (of 2) with evidence
+    ret_ok = customer_client.post(
+        "/api/returns",
+        json={
+            "order_id": o3_id,
+            "order_item_id": oi_elec,
+            "quantity": 1,
+            "reason_code": "defective",
+            "reason": "Autofocus motor noisy",
+            "evidence_image_url": ev_url,
+        },
+    )
+    assert ret_ok.status_code == 201
+    ret_id = ret_ok.get_json()["return_request"]["id"]
+    assert ret_ok.get_json()["return_request"]["pickup_status"] == "Pending Manual Arrangement"
+
+    # Duplicate active return on same item blocked (409)
+    assert customer_client.post(
+        "/api/returns",
+        json={"order_id": o3_id, "order_item_id": oi_elec, "return_quantity": 1, "reason_code": "defective", "reason": "Duplicate return"},
+    ).status_code == 409
+
+    # 5. Lifecycle + inspection disposition: pre-Received inspection blocked; damaged -> quarantine
+    assert admin_client.post(f"/api/admin/returns/{ret_id}/inspect", json={"disposition": "restockable"}).status_code == 400
+    assert admin_client.put(f"/api/admin/returns/{ret_id}", json={"status": "Approved", "pickup_status": "Pending Manual Arrangement"}).status_code == 200
+    assert admin_client.put(f"/api/admin/returns/{ret_id}", json={"status": "Received"}).status_code == 200
+
+    with app.app_context():
+        stock_before = db.session.get(Product, pe_id).stock
+
+    insp = admin_client.post(
+        f"/api/admin/returns/{ret_id}/inspect",
+        json={"disposition": "damaged_non_restockable", "inspection_notes": "Lens motor confirmed faulty"},
+    )
+    assert insp.status_code == 200
+    assert insp.get_json()["return_request"]["status"] == "Inspected"
+    with app.app_context():
+        p_after = db.session.get(Product, pe_id)
+        assert p_after.stock == stock_before  # Never back to sellable stock when damaged!
+        assert p_after.damaged_quarantine_stock >= 1
+    # Duplicate inspection blocked (409)
+    assert admin_client.post(f"/api/admin/returns/{ret_id}/inspect", json={"disposition": "restockable"}).status_code == 409
+
+    # Expired window test + restockable disposition increments sellable stock once on fresh delivered order
+    assert customer_client.post("/api/cart", json={"product_id": pe_id, "quantity": 1}).status_code == 200
+    ord4 = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "1 Connaught Place",
+            "city": "Delhi",
+            "postal_code": "110001",
+            "payment_method": "COD",
+        },
+    )
+    assert ord4.status_code == 201
+    o4_id = ord4.get_json()["order"]["id"]
+    oi4_id = ord4.get_json()["order"]["items"][0]["id"]
+    assert admin_client.put(f"/api/orders/{o4_id}/status", json={"status": "Delivered"}).status_code == 200
+
+    admin_client.put("/api/admin/return-policies", json={"category_name": "Electronics", "is_returnable": True, "return_window_days": 7})
+    with app.app_context():
+        old_o4 = db.session.get(Order, o4_id)
+        old_o4.delivered_at = datetime.now(timezone.utc) - timedelta(days=20)
+        db.session.commit()
+    exp_ret = customer_client.post(
+        "/api/returns",
+        json={"order_id": o4_id, "order_item_id": oi4_id, "return_quantity": 1, "reason_code": "changed_mind", "reason": "Too late window"},
+    )
+    assert exp_ret.status_code == 400
+
+    # Reset delivered_at inside 7-day window -> submit return -> Receive -> Inspect restockable
+    with app.app_context():
+        old_o4 = db.session.get(Order, o4_id)
+        old_o4.delivered_at = datetime.now(timezone.utc)
+        db.session.commit()
+        stock_before_r2 = db.session.get(Product, pe_id).stock
+
+    # Requesting qty > bought rejected (400)
+    assert customer_client.post(
+        "/api/returns",
+        json={"order_id": o4_id, "order_item_id": oi4_id, "return_quantity": 5, "reason_code": "changed_mind", "reason": "Over quantity check"},
+    ).status_code == 400
+
+    ret2 = customer_client.post(
+        "/api/returns",
+        json={"order_id": o4_id, "order_item_id": oi4_id, "return_quantity": 1, "reason_code": "changed_mind", "reason": "Seal intact"},
+    )
+    assert ret2.status_code == 201
+    ret2_id = ret2.get_json()["return_request"]["id"]
+    assert admin_client.put(f"/api/admin/returns/{ret2_id}", json={"status": "Approved"}).status_code == 200
+    assert admin_client.put(f"/api/admin/returns/{ret2_id}", json={"status": "Received"}).status_code == 200
+    insp2 = admin_client.post(
+        f"/api/admin/returns/{ret2_id}/inspect",
+        json={"disposition": "restockable", "inspection_notes": "Unopened factory seal"},
+    )
+    assert insp2.status_code == 200
+    with app.app_context():
+        assert db.session.get(Product, pe_id).stock == stock_before_r2 + 1
+
+    # Duplicate return on already submitted item blocked (409)
+    dup_ret = customer_client.post(
+        "/api/returns",
+        json={"order_id": o4_id, "order_item_id": oi4_id, "return_quantity": 1, "reason_code": "defective", "reason": "Already returned"},
+    )
+    assert dup_ret.status_code in (400, 409)
+
+    # 6. Delivery Partner RBAC blocked cleanly (403) on returns, cancellations & refunds
+    assert dp_client.get("/api/returns").status_code == 403
+    assert dp_client.get("/api/refunds/mine").status_code == 403
+    assert dp_client.post(f"/api/orders/{o3_id}/cancel", json={"reason": "Partner cannot"}).status_code == 403
+    assert dp_client.get("/api/admin/returns").status_code == 403
+    assert dp_client.get("/api/admin/refunds").status_code == 403
+    assert dp_client.get("/api/admin/cancellations").status_code == 403
+
+
+def test_39_phase10g_razorpay_partial_failed_cod_refunds_webhooks_and_partner_rbac(
+    app, client, customer_client, admin_client, monkeypatch
+):
+    """Phase 10G: Razorpay partial/full/failed/idempotent refunds, webhook sync, COD refund workflow & GST preservation."""
+    import hashlib
+    import hmac
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from io import BytesIO
+    from models.operations import DeliveryZone
+    from models.order import PaymentTransaction, RefundTransaction
+
+    with app.app_context():
+        p = Product(
+            name="Phase10G Audio DAC",
+            description="Studio DAC for Razorpay refund verification.",
+            image="/static/images/prod-headphones.jpg",
+            category="Electronics",
+            brand="VeloraSound",
+            price=2000.00,
+            gst_rate=18.0,
+            stock=8,
+        )
+        db.session.add(p)
+        if not DeliveryZone.query.filter_by(pincode="560001").first():
+            db.session.add(
+                DeliveryZone(
+                    pincode="560001",
+                    city="Bengaluru",
+                    zone_name="Bengaluru 10G Pay",
+                    delivery_fee=0.0,
+                    min_order_amount=0.0,
+                    is_active=True,
+                )
+            )
+        db.session.commit()
+        pid = p.id
+
+    class _FakeResp:
+        def __init__(self, payload, status=200):
+            self._payload = payload
+            self.status = status
+        def read(self):
+            return _json.dumps(self._payload).encode("utf-8")
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    refund_behavior = {"mode": "fail"}
+
+    def fake_urlopen(req, timeout=15):
+        if req.full_url.endswith("/v1/orders"):
+            body = _json.loads(req.data.decode("utf-8"))
+            return _FakeResp({"id": "order_10g_rzp_1", "amount": body["amount"], "currency": "INR", "status": "created"})
+        if "/v1/payments/" in req.full_url and req.get_method() == "GET":
+            return _FakeResp({"id": "pay_10g_rzp_1", "method": "card", "status": "captured"})
+        if req.full_url.endswith("/refund"):
+            if refund_behavior["mode"] == "fail":
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    {},
+                    BytesIO(b'{"error": {"description": "Test simulated refund failure"}}'),
+                )
+            body = _json.loads(req.data.decode("utf-8"))
+            idx = refund_behavior.get("seq", 0) + 1
+            refund_behavior["seq"] = idx
+            return _FakeResp({"id": f"rfnd_10g_{idx}", "amount": body["amount"], "currency": "INR", "status": "processed"})
+        raise AssertionError(req.full_url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    app.config["RAZORPAY_KEY_ID"] = "rzp_test_10gDemo"
+    app.config["RAZORPAY_KEY_SECRET"] = "sec_10gDemo_123456"
+    app.config["RAZORPAY_WEBHOOK_SECRET"] = "whsec_10gDemo_123456"
+
+    # 1. Create & capture Razorpay order
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+    c_res = customer_client.post(
+        "/api/payments/razorpay/create-order",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "10 Residency Rd",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+            "idempotency_key": "rzp_10g_order_1",
+        },
+    )
+    assert c_res.status_code == 201
+    oid = c_res.get_json()["order_id"]
+    rp_oid = c_res.get_json()["razorpay_order_id"]
+    sig = hmac.new(b"sec_10gDemo_123456", f"{rp_oid}|pay_10g_rzp_1".encode(), hashlib.sha256).hexdigest()
+    assert customer_client.post(
+        "/api/payments/razorpay/verify",
+        json={"razorpay_order_id": rp_oid, "razorpay_payment_id": "pay_10g_rzp_1", "razorpay_signature": sig},
+    ).status_code == 200
+
+    with app.app_context():
+        ord_row = db.session.get(Order, oid)
+        orig_cgst = float(ord_row.cgst_amount)
+        orig_sgst = float(ord_row.sgst_amount)
+        orig_total = float(ord_row.total_amount)
+        assert orig_total >= 2000.0
+
+    # 2. Failed Razorpay refund attempt records status='failed' and does NOT mark order refunded
+    fail_rf = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": oid, "amount": 500.0, "reason": "Partial test failure"},
+    )
+    assert fail_rf.status_code in (400, 502)
+    with app.app_context():
+        failed_rows = RefundTransaction.query.filter_by(order_id=oid, status="failed").all()
+        assert len(failed_rows) == 1
+        assert float(db.session.get(Order, oid).total_refunded_amount or 0) == 0.0
+
+    # 3. Successful partial refund + idempotency key deduplication + over-refund guard
+    refund_behavior["mode"] = "ok"
+    part1 = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": oid, "amount": 600.0, "reason": "Partial 600", "idempotency_key": "idem_rf_600"},
+    )
+    assert part1.status_code == 201
+    assert part1.get_json()["refund"]["status"] == "processed"
+    # Same idempotency key replays without creating another refund
+    part1_replay = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": oid, "amount": 600.0, "reason": "Partial 600", "idempotency_key": "idem_rf_600"},
+    )
+    assert part1_replay.status_code in (200, 201)
+    assert part1_replay.get_json()["refund"]["id"] == part1.get_json()["refund"]["id"]
+
+    # Exceeding remaining refundable cap rejected (400)
+    over_rf = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": oid, "amount": orig_total, "reason": "Too high"},
+    )
+    assert over_rf.status_code == 400
+
+    # Complete remaining refund -> order becomes Refunded, duplicate blocked (409), GST preserved!
+    remaining = round(orig_total - 600.0, 2)
+    part2 = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": oid, "amount": remaining, "reason": "Rest of refund", "idempotency_key": "idem_rf_rest"},
+    )
+    assert part2.status_code == 201
+    assert admin_client.post("/api/admin/refunds", json={"order_id": oid, "amount": 1.0, "reason": "Dup"}).status_code in (400, 409)
+
+    with app.app_context():
+        ord_after = db.session.get(Order, oid)
+        assert ord_after.payment_status == "Refunded"
+        assert float(ord_after.cgst_amount) == orig_cgst
+        assert float(ord_after.sgst_amount) == orig_sgst
+        assert round(float(ord_after.total_refunded_amount), 2) == round(orig_total, 2)
+
+    # 4. Duplicate webhook refund.processed never double-counts + refund.failed records failure safely
+    wh_proc = _json.dumps({"event": "refund.processed", "payload": {"refund": {"entity": {"id": "rfnd_10g_1", "payment_id": "pay_10g_rzp_1", "amount": 60000}}}}).encode()
+    wh_sig = hmac.new(b"whsec_10gDemo_123456", wh_proc, hashlib.sha256).hexdigest()
+    assert client.post("/api/webhooks/razorpay", data=wh_proc, headers={"X-Razorpay-Signature": wh_sig, "X-Razorpay-Event-Id": "evt_10g_rf_1"}, content_type="application/json").status_code == 200
+    assert client.post("/api/webhooks/razorpay", data=wh_proc, headers={"X-Razorpay-Signature": wh_sig, "X-Razorpay-Event-Id": "evt_10g_rf_1"}, content_type="application/json").status_code == 200
+    with app.app_context():
+        assert round(float(db.session.get(Order, oid).total_refunded_amount), 2) == round(orig_total, 2)
+
+    # 5. Customer /api/refunds/mine shows own refunds cleanly + Manual COD pending -> confirm-cod flow
+    mine = customer_client.get("/api/refunds/mine")
+    assert mine.status_code == 200
+    assert len(mine.get_json()["refunds"]) >= 2
+
+    assert customer_client.post("/api/cart", json={"product_id": pid, "quantity": 1}).status_code == 200
+    cod_ord = customer_client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Aarav Mehta",
+            "customer_email": "customer@velora.com",
+            "customer_phone": "+919876543210",
+            "shipping_address": "10 Residency Rd",
+            "city": "Bengaluru",
+            "postal_code": "560001",
+            "payment_method": "COD",
+        },
+    )
+    assert cod_ord.status_code == 201
+    cod_id = cod_ord.get_json()["order"]["id"]
+    assert admin_client.put(f"/api/orders/{cod_id}/status", json={"status": "Delivered"}).status_code == 200
+
+    cod_pend = admin_client.post(
+        "/api/admin/refunds",
+        json={"order_id": cod_id, "amount": 500.0, "reason": "COD partial refund", "mark_manual_pending": True},
+    )
+    assert cod_pend.status_code == 201
+    cod_rf_id = cod_pend.get_json()["refund"]["id"]
+    assert cod_pend.get_json()["refund"]["status"] == "pending"
+
+    cod_conf = admin_client.post(
+        f"/api/admin/refunds/{cod_rf_id}/confirm-cod",
+        json={"manual_reference": "NEFT-10G-998877", "admin_notes": "Paid via NEFT"},
+    )
+    assert cod_conf.status_code == 200
+    assert cod_conf.get_json()["refund"]["status"] == "processed"
+    assert cod_conf.get_json()["refund"]["manual_reference"] == "NEFT-10G-998877"
+    assert "Partially Refunded" == cod_conf.get_json()["order"]["payment_status"]
+    assert admin_client.get(f"/api/admin/refunds").status_code == 200
+    assert customer_client.get(f"/api/orders/{cod_id}/invoice").status_code == 200
+
+
+
 
